@@ -1131,6 +1131,7 @@ end
 
 function SWEP:PrimaryAttack()
 	if self:GetCombatState() then
+		if not IsFirstTimePredicted() then return end
 		self:ExecutePunch(false)
 		return
 	end
@@ -1200,6 +1201,7 @@ end
 
 function SWEP:SecondaryAttack()
 	if self:GetCombatState() then
+		if not IsFirstTimePredicted() then return end
 		self:ExecutePunch(true)
 		return
 	end
