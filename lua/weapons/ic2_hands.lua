@@ -745,7 +745,7 @@ function SWEP:ReleaseObject(tossForward)
 					if targetSpd > MAX_TOSS_SPEED then
 						targetVel:Mul(MAX_TOSS_SPEED / targetSpd)
 					end
-					phys:ApplyForceCenter((targetVel - curVel) * (math_min(totalMass, 90) * 0.35))
+					phys:ApplyForceCenter((targetVel - curVel) * math_max(phys:GetMass(), 1))
 				else
 					local mass = math_max(phys:GetMass(), 1)
 					local throwSpd = math_Clamp(300 - mass * 1.4, 110, MAX_TOSS_SPEED)

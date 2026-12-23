@@ -227,5 +227,18 @@ return {
 				expect(shoveGuardPos < velocityPos).to.equal(true)
 			end,
 		},
+		{
+			name = "Ragdoll throw impulse uses held bone mass",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local releasePos = string.find(content, "function SWEP:ReleaseObject(tossForward)", 1, true)
+				expect(releasePos ~= nil).to.equal(true)
+				local releaseBlock = string.sub(content, releasePos, releasePos + 1800)
+				local oldImpulse = "phys:ApplyForceCenter((targetVel - curVel) * (math_min(totalMass, 90) * 0.35))"
+				expect(string.find(releaseBlock, oldImpulse, 1, true) == nil).to.equal(true)
+				local boneImpulse = "phys:ApplyForceCenter((targetVel - curVel) * math_max(phys:GetMass(), 1))"
+				expect(string.find(releaseBlock, boneImpulse, 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }
