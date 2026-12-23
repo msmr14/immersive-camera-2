@@ -1,0 +1,29 @@
+return {
+	groupName = "ic2",
+	cases = {
+		{
+			name = "IC2 namespace and version are loaded",
+			func = function()
+				expect(IC2).to.exist()
+				expect(IC2.Version).to.equal("3.1.0")
+			end,
+		},
+		{
+			name = "Net message names are defined",
+			func = function()
+				expect(IC2._I.NET.FLINCH).to.equal("IC2_DamageFlinch")
+				expect(IC2._I.NET.SET_SV_CVAR).to.equal("IC2_SetServerConVar")
+				expect(IC2._I.NET.SET_FLINCH_SUB).to.equal("IC2_SetFlinchSub")
+			end,
+		},
+		{
+			name = "Bounds are ordered and cvar types are distinct",
+			func = function()
+				expect(IC2._I.BOUNDS.offset_min < IC2._I.BOUNDS.offset_max).to.equal(true)
+				expect(IC2._I.SV_CVAR_TYPES.bool).to.equal(0)
+				expect(IC2._I.SV_CVAR_TYPES.int).to.equal(1)
+				expect(IC2._I.SV_CVAR_TYPES.float).to.equal(2)
+			end,
+		},
+	},
+}

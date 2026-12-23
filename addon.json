@@ -1,0 +1,15 @@
+{
+  "title": "Immersive Camera 2 | First-Person Body & Hands",
+  "type": "effects",
+  "tags": [
+    "roleplay",
+    "realism",
+    "scenic"
+  ],
+  "ignore": [
+    "*.md",
+    "*.git*",
+    "*.bak",
+    "*.tmp"
+  ]
+}

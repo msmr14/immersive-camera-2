@@ -1,0 +1,14 @@
+{
+    "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+    "runtime.version": "LuaJIT",
+    "runtime.special": {
+        "IncludeCS": "dofile",
+        "include": "dofile"
+    },
+    "runtime.nonstandardSymbol": ["!", "!=", "&&", "||", "//", "/**/", "continue"],
+    "runtime.plugin": ["C:/Users/n300l/Documents/random/tools/gmod-luals-release/plugin/plugin.lua"],
+    "runtime.pluginArgs": ["--config", ".glua-api-snippets.json"],
+    "workspace.library": ["C:/Users/n300l/Documents/random/tools/gmod-luals-release/lua"],
+    "workspace.checkThirdParty": false,
+    "diagnostics.disable": ["lowercase-global", "inject-field", "duplicate-set-field"]
+}
