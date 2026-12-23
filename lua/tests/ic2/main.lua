@@ -255,5 +255,21 @@ return {
 				expect(wakePos ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Eligibility sums multi-physics and welded prop mass",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local pickupPos = string.find(content, "function SWEP:IsEligibleForPickup(ent, physBone)", 1, true)
+				expect(pickupPos ~= nil).to.equal(true)
+				local pickupBlock = string.sub(content, pickupPos, pickupPos + 3500)
+				expect(string.find(pickupBlock, "local totalMass = GetRagdollTotalMass(ent)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "SERVER and constraint.HasConstraints(ent)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "constraint.GetAllConstrainedEntities(ent)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "linkedEnt ~= ent", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "totalMass = totalMass + GetRagdollTotalMass(linkedEnt)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "totalMass > maxMass", 1, true) ~= nil).to.equal(true)
+				expect(string.find(pickupBlock, "elseif phys:GetMass() > maxMass", 1, true) == nil).to.equal(true)
+			end,
+		},
 	},
 }

@@ -625,8 +625,20 @@ function SWEP:IsEligibleForPickup(ent, physBone)
 			if GetRagdollTotalMass(ent) > (maxMass * 1.6) then
 				return false
 			end
-		elseif phys:GetMass() > maxMass then
-			return false
+		else
+			local totalMass = GetRagdollTotalMass(ent)
+			if SERVER and constraint.HasConstraints(ent) then
+				local linkedEnts = constraint.GetAllConstrainedEntities(ent) or {}
+				for linkedEnt in pairs(linkedEnts) do
+					if linkedEnt ~= ent and IsValid(linkedEnt) then
+						totalMass = totalMass + GetRagdollTotalMass(linkedEnt)
+					end
+				end
+			end
+
+			if totalMass > maxMass then
+				return false
+			end
 		end
 	end
 
