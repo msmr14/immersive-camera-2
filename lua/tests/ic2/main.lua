@@ -59,5 +59,30 @@ return {
 				expect(string.find(tickBlock, "wep:ReleaseObject(false)", 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "SetCarrying routes through pickup eligibility",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				expect(string.find(content, "SWEP.SetCarrying = SWEP.GrabObject", 1, true) == nil).to.equal(true)
+				local carryingPos = string.find(content, "function SWEP:SetCarrying(", 1, true)
+				expect(carryingPos ~= nil).to.equal(true)
+				local carryingBlock = string.sub(content, carryingPos, carryingPos + 400)
+				expect(string.find(carryingBlock, "IsEligibleForPickup", 1, true) ~= nil).to.equal(true)
+				expect(string.find(carryingBlock, "GrabObject", 1, true) ~= nil).to.equal(true)
+			end,
+		},
+		{
+			name = "Collision restore timer stops after bounded attempts",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				expect(string.find(content, "COL_RESTORE_MAX_ATTEMPTS", 1, true) ~= nil).to.equal(true)
+				local restorePos = string.find(content, "local function RestoreCollisionSafe", 1, true)
+				expect(restorePos ~= nil).to.equal(true)
+				local restoreBlock = string.sub(content, restorePos, restorePos + 1400)
+				expect(string.find(restoreBlock, "timer.Create(timerID, COL_RESTORE_INTERVAL", 1, true) ~= nil).to.equal(true)
+				expect(string.find(restoreBlock, "attempts = attempts + 1", 1, true) ~= nil).to.equal(true)
+				expect(string.find(restoreBlock, "COL_RESTORE_MAX_ATTEMPTS", 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

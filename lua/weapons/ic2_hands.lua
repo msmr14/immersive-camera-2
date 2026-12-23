@@ -94,6 +94,8 @@ local MAX_TOSS_SPEED = 280
 local TOSS_SAFE_SPEED_SQR = 180 * 180
 local TOSS_MIN_DURATION = 0.25
 local COL_EXPAND_MARGIN = 4
+local COL_RESTORE_INTERVAL = 0.1
+local COL_RESTORE_MAX_ATTEMPTS = 50
 
 local SF_FUNC_DOOR_USE_OPENS = 256
 local SF_DOOR_START_LOCKED = 2048
@@ -457,20 +459,25 @@ if SERVER then
 
 		local timerID = "IC2Hands_ColRestore_" .. ent:EntIndex()
 		local releaseTime = CurTime()
+		local attempts = 0
 
-		-- Never force-restore collision while any live player intersects or a tossed prop is still fast
-		timer.Create(timerID, 0.1, 0, function()
+		-- Delay restore while a player intersects or a tossed prop is fast, up to the attempt cap
+		timer.Create(timerID, COL_RESTORE_INTERVAL, 0, function()
 			if not IsValid(ent) or ent._IC2_SavedColGroup == nil or (ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy)) then
 				timer.Remove(timerID)
 				return
 			end
 
-			if isToss then
-				if (CurTime() - releaseTime) < TOSS_MIN_DURATION then return end
-				if IsPropMovingFast(ent) then return end
+			attempts = attempts + 1
+			local exhausted = attempts >= COL_RESTORE_MAX_ATTEMPTS
+			local blocked = false
+			if isToss and not exhausted then
+				blocked = (CurTime() - releaseTime) < TOSS_MIN_DURATION or IsPropMovingFast(ent)
 			end
-
-			if IsAnyPlayerIntersecting(ent) then return end
+			if not blocked and not exhausted and IsAnyPlayerIntersecting(ent) then
+				blocked = true
+			end
+			if blocked then return end
 
 			if ent:GetCollisionGroup() == COLLISION_GROUP_WEAPON then
 				ent:SetCollisionGroup(ent._IC2_SavedColGroup)
@@ -754,7 +761,10 @@ function SWEP:ReleaseObject(tossForward)
 	self:SyncHoldType()
 end
 
-SWEP.SetCarrying = SWEP.GrabObject
+function SWEP:SetCarrying(ent, boneIndex, impactPos, dist)
+	if not self:IsEligibleForPickup(ent, boneIndex) then return end
+	self:GrabObject(ent, boneIndex, impactPos, dist)
+end
 
 function SWEP:MaintainObjectPhysics()
 	if not SERVER then return end
