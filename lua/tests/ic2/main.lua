@@ -109,5 +109,17 @@ return {
 				expect(string.find(maintainBlock, recomputePattern, 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Carried mass network var syncs on ragdoll recompute in MaintainObjectPhysics",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local maintainPos = string.find(content, "function SWEP:MaintainObjectPhysics()", 1, true)
+				expect(maintainPos ~= nil).to.equal(true)
+				local maintainBlock = string.sub(content, maintainPos, maintainPos + 1200)
+				expect(string.find(maintainBlock, "self.HeldTotalMass = GetRagdollTotalMass(ent)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(maintainBlock, "self:GetCarriedMass() ~= totalMass", 1, true) ~= nil).to.equal(true)
+				expect(string.find(maintainBlock, "self:SetCarriedMass(totalMass)", 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

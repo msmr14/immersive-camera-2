@@ -793,6 +793,7 @@ function SWEP:MaintainObjectPhysics()
 	if self.HeldIsRagdoll then
 		self.HeldTotalMass = GetRagdollTotalMass(ent)
 		local totalMass = self.HeldTotalMass
+		if self:GetCarriedMass() ~= totalMass then self:SetCarriedMass(totalMass) end
 		if totalMass > (maxMass * 1.6) then
 			self:SetWaitAttackRelease(true)
 			self:ReleaseObject(false)
