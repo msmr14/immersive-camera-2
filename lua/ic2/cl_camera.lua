@@ -891,8 +891,10 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	SCRATCH.camPos.y = SCRATCH.eyePos.y + SCRATCH.shakePos.y + fwd.y * (ox + 2) + rgt.y * oy + up.y * oz
 	SCRATCH.camPos.z = SCRATCH.eyePos.z + SCRATCH.shakePos.z + fwd.z * (ox + 2) + rgt.z * oy + up.z * oz + dynZ
 
+	local blend = smoothStep(S.camWeight)
+
 	local hitPos = SCRATCH.camPos
-	if not noclip then
+	if not noclip and blend ~= 0 then
 		local heldEnt = IsValid(activeWep) and activeWep.GetCarrying and activeWep:GetCarrying() or nil
 		packCameraFilter(ply, activeWep, heldEnt)
 
@@ -913,7 +915,6 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	end
 
 	-- Symmetric SmoothStep blend between weapon's CalcView (blend=0) and immersive camera (blend=1)
-	local blend = smoothStep(S.camWeight)
 	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
 
 	SCRATCH.desiredAng.p = SCRATCH.targetAng.p + punchAng.p + shakeAngP

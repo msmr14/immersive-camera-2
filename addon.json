@@ -3,13 +3,15 @@
   "type": "effects",
   "tags": [
     "roleplay",
-    "realism",
-    "scenic"
+    "realism"
   ],
   "ignore": [
     "*.md",
     "*.git*",
     "*.bak",
-    "*.tmp"
+    "*.tmp",
+    ".luarc.json",
+    ".glua-api-snippets.json",
+    ".opencode/*"
   ]
 }
