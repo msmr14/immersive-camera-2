@@ -240,5 +240,20 @@ return {
 				expect(string.find(releaseBlock, boneImpulse, 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "All ragdoll bones are woken every tick in MaintainObjectPhysics",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local maintainPos = string.find(content, "function SWEP:MaintainObjectPhysics()", 1, true)
+				expect(maintainPos ~= nil).to.equal(true)
+				local maintainBlock = string.sub(content, maintainPos, maintainPos + 1400)
+				local countPos = string.find(maintainBlock, "ent:GetPhysicsObjectCount()", 1, true)
+				expect(countPos ~= nil).to.equal(true)
+				local bonePos = string.find(maintainBlock, "ent:GetPhysicsObjectNum(i)", countPos or 1, true)
+				expect(bonePos ~= nil).to.equal(true)
+				local wakePos = string.find(maintainBlock, ":Wake()", bonePos or countPos or 1, true)
+				expect(wakePos ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

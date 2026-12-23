@@ -806,9 +806,13 @@ function SWEP:MaintainObjectPhysics()
 			return
 		end
 
-		phys:Wake()
-		local rootPhys = ent:GetPhysicsObject()
-		if IsValid(rootPhys) then rootPhys:Wake() end
+		local boneCount = ent:GetPhysicsObjectCount()
+		for i = 0, boneCount - 1 do
+			local bonePhys = ent:GetPhysicsObjectNum(i)
+			if IsValid(bonePhys) then
+				bonePhys:Wake()
+			end
+		end
 
 		local dest = eyePos + aimDir * self.HeldDistance
 		local anchorWorld = self.LocalAnchor and phys:LocalToWorld(self.LocalAnchor) or phys:GetPos()
