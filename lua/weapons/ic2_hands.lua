@@ -791,7 +791,8 @@ function SWEP:MaintainObjectPhysics()
 	local plyVel = ply:GetVelocity()
 
 	if self.HeldIsRagdoll then
-		local totalMass = self.HeldTotalMass or GetRagdollTotalMass(ent)
+		self.HeldTotalMass = GetRagdollTotalMass(ent)
+		local totalMass = self.HeldTotalMass
 		if totalMass > (maxMass * 1.6) then
 			self:SetWaitAttackRelease(true)
 			self:ReleaseObject(false)

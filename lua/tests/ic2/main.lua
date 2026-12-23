@@ -96,5 +96,18 @@ return {
 				expect(string.find(flinchBlock, "amount < 0", 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Ragdoll mass is recomputed each tick in MaintainObjectPhysics",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local stalePattern = "local totalMass = self.HeldTotalMass or GetRagdollTotalMass(ent)"
+				expect(string.find(content, stalePattern, 1, true) ~= nil).to.equal(false)
+				local maintainPos = string.find(content, "function SWEP:MaintainObjectPhysics()", 1, true)
+				expect(maintainPos ~= nil).to.equal(true)
+				local maintainBlock = string.sub(content, maintainPos, maintainPos + 900)
+				local recomputePattern = "self.HeldTotalMass = GetRagdollTotalMass(ent)"
+				expect(string.find(maintainBlock, recomputePattern, 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }
