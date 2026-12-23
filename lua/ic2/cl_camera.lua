@@ -24,6 +24,7 @@ local math_abs = math.abs
 local math_max = math.max
 local math_random = math.random
 local math_pi = math.pi
+local math_huge = math.huge
 local math_AngleDifference = math.AngleDifference
 local WorldToLocal = WorldToLocal
 local LocalToWorld = LocalToWorld
@@ -437,7 +438,7 @@ net.Receive(NET.FLINCH, function()
 	local dirFwd = net.ReadInt(8) / 127
 	local dirRight = net.ReadInt(8) / 127
 
-	if amount ~= amount then return end
+	if amount ~= amount or amount == math_huge or amount == -math_huge or amount < 0 then return end
 
 	S.lastNetFlinchTime = CurTime()
 	if not CFG.flinch or S.camWeight <= 0.05 then return end

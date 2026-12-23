@@ -84,5 +84,17 @@ return {
 				expect(string.find(restoreBlock, "COL_RESTORE_MAX_ATTEMPTS", 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Flinch receiver rejects non-finite and negative damage",
+			func = function()
+				local content = file.Read("ic2/cl_camera.lua", "LUA") or ""
+				local flinchPos = string.find(content, "net.Receive(NET.FLINCH,", 1, true)
+				expect(flinchPos ~= nil).to.equal(true)
+				local flinchBlock = string.sub(content, flinchPos, flinchPos + 350)
+				expect(string.find(flinchBlock, "amount ~= amount", 1, true) ~= nil).to.equal(true)
+				expect(string.find(flinchBlock, "math_huge", 1, true) ~= nil).to.equal(true)
+				expect(string.find(flinchBlock, "amount < 0", 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }
