@@ -157,5 +157,22 @@ return {
 				expect(string.find(content, createCall, 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Camera trace hit inside body volume falls back to eye position",
+			func = function()
+				local content = file.Read("ic2/cl_camera.lua", "LUA") or ""
+				expect(string.find(content, "local BODY_TRACE_RADIUS_SQR = 100", 1, true) ~= nil).to.equal(true)
+				expect(string.find(content, "local BODY_TRACE_TOP_Z = 72", 1, true) ~= nil).to.equal(true)
+				local tracePos = string.find(content, "if CAM_TRACE_OUT.StartSolid then", 1, true)
+				expect(tracePos ~= nil).to.equal(true)
+				local traceBlock = string.sub(content, tracePos, tracePos + 900)
+				expect(string.find(traceBlock, "BODY_TRACE_RADIUS_SQR", 1, true) ~= nil).to.equal(true)
+				expect(string.find(traceBlock, "BODY_TRACE_TOP_Z", 1, true) ~= nil).to.equal(true)
+				local firstFallback = string.find(traceBlock, "hitPos = baseEyePos", 1, true)
+				expect(firstFallback ~= nil).to.equal(true)
+				local secondFallback = string.find(traceBlock, "hitPos = baseEyePos", firstFallback + 1, true)
+				expect(secondFallback ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

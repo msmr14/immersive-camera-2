@@ -63,6 +63,8 @@ local VEC_HIDE = Vector(0.001, 0.001, 0.001)
 local HULL_SIZE = 3.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
+local BODY_TRACE_RADIUS_SQR = 100
+local BODY_TRACE_TOP_Z = 72
 
 local HEAD_BONE_CANDIDATES = {
 	"ValveBiped.Bip01_Head1",
@@ -912,6 +914,17 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 			hitPos = baseEyePos
 		elseif CAM_TRACE_OUT.Hit then
 			hitPos = CAM_TRACE_OUT.HitPos
+
+			-- The player is filtered out of TRACE_CAM, so a wall hit can pull the
+			-- camera back inside the head/neck/torso volume. Fall back to the eye
+			-- point (head is collapsed by hide_head) instead of rendering inside the body.
+			local feetPos = ply:GetPos()
+			local relX = hitPos.x - feetPos.x
+			local relY = hitPos.y - feetPos.y
+			local relZ = hitPos.z - feetPos.z
+			if relZ > 0 and relZ < BODY_TRACE_TOP_Z and (relX * relX + relY * relY) < BODY_TRACE_RADIUS_SQR then
+				hitPos = baseEyePos
+			end
 		end
 	end
 
