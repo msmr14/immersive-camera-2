@@ -181,5 +181,51 @@ return {
 				expect(secondFallback == nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Punch damage to protected props is gated by CanPunchPushTarget",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local guardPos = string.find(content, "local function CanPunchPushTarget(ply, target)", 1, true)
+				expect(guardPos ~= nil).to.equal(true)
+				local guardBlock = string.sub(content, guardPos, guardPos + 450)
+				expect(string.find(guardBlock, "target.CPPICanPhysgun and not target:CPPICanPhysgun(ply)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(guardBlock, "hook.Run(\"PhysgunPickup\", ply, target)", 1, true) ~= nil).to.equal(true)
+				local damagePos = string.find(content, "-- Entity damage", 1, true)
+				expect(damagePos ~= nil).to.equal(true)
+				local damageBlock = string.sub(content, damagePos, damagePos + 1050)
+				expect(string.find(damageBlock, "target:TakeDamageInfo(info)", 1, true) ~= nil).to.equal(true)
+				expect(string.find(damageBlock, "CanPunchPushTarget(ply, target)", 1, true) ~= nil).to.equal(true)
+			end,
+		},
+		{
+			name = "Hook targets are revalidated before pickup phys and shove velocity",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local pickupPos = string.find(content, "function SWEP:IsEligibleForPickup(ent, physBone)", 1, true)
+				expect(pickupPos ~= nil).to.equal(true)
+				local pickupBlock = string.sub(content, pickupPos, pickupPos + 2000)
+				local pickupHook = "hook.Run(\"PhysgunPickup\", ply, ent)"
+				local firstHookPos = string.find(pickupBlock, pickupHook, 1, true)
+				expect(firstHookPos ~= nil).to.equal(true)
+				local secondHookPos = string.find(pickupBlock, pickupHook, firstHookPos + 1, true)
+				expect(secondHookPos ~= nil).to.equal(true)
+				local pickupGuard = "if not IsValid(ent) or not IsValid(ply) then return false end"
+				local pickupGuardPos = string.find(pickupBlock, pickupGuard, 1, true)
+				expect(pickupGuardPos ~= nil).to.equal(true)
+				expect(pickupGuardPos > secondHookPos).to.equal(true)
+				local physPos = string.find(pickupBlock, "ent:GetPhysicsObjectNum(physBone or 0)", 1, true)
+				expect(physPos ~= nil).to.equal(true)
+				expect(pickupGuardPos < physPos).to.equal(true)
+				local shoveHookPos = string.find(content, "hook.Run(\"PlayerShouldTakeDamage\", ent, ply)", 1, true)
+				expect(shoveHookPos ~= nil).to.equal(true)
+				local shoveBlock = string.sub(content, shoveHookPos, shoveHookPos + 900)
+				local shoveGuard = "if not IsValid(ent) or not IsValid(ply) then return end"
+				local shoveGuardPos = string.find(shoveBlock, shoveGuard, 1, true)
+				expect(shoveGuardPos ~= nil).to.equal(true)
+				local velocityPos = string.find(shoveBlock, "ent:SetVelocity(", 1, true)
+				expect(velocityPos ~= nil).to.equal(true)
+				expect(shoveGuardPos < velocityPos).to.equal(true)
+			end,
+		},
 	},
 }

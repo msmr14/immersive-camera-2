@@ -610,6 +610,8 @@ function SWEP:IsEligibleForPickup(ent, physBone)
 			end
 		end
 
+		if not IsValid(ent) or not IsValid(ply) then return false end
+
 		local phys = ent:GetPhysicsObjectNum(physBone or 0)
 		if not IsValid(phys) then
 			phys = ent:GetPhysicsObject()
@@ -1088,7 +1090,8 @@ function SWEP:ProcessHit()
 		end
 
 		-- Entity damage
-		if IsValid(target) and (target:IsNPC() or target:IsPlayer() or target:IsNextBot() or target:Health() > 0) then
+		if IsValid(target) and (target:IsNPC() or target:IsPlayer() or target:IsNextBot() or target:Health() > 0)
+			and CanPunchPushTarget(ply, target) then
 			local info = DamageInfo()
 			info:SetAttacker(ply)
 			info:SetInflictor(self)
@@ -1185,6 +1188,7 @@ function SWEP:PrimaryAttack()
 				and hook.Run("PlayerShouldTakeDamage", ent, ply) ~= false
 
 			if canShove then
+				if not IsValid(ent) or not IsValid(ply) then return end
 				local aimFlat = Vector(aimDir.x, aimDir.y, 0)
 				if aimFlat:LengthSqr() > 0.001 then
 					aimFlat:Normalize()
