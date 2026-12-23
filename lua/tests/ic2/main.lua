@@ -25,5 +25,13 @@ return {
 				expect(IC2._I.SV_CVAR_TYPES.float).to.equal(2)
 			end,
 		},
+		{
+			name = "Spawnmenu option has no legacy empty arguments",
+			func = function()
+				local content = file.Read("ic2/cl_menu.lua", "LUA") or ""
+				local legacyCall = "spawnmenu.AddToolMenuOption(\"Options\", \"Immersive_Cam\", \"IC2_Settings\", getLocale().Name, \"\", \"\", populateIC2Panel)"
+				expect(string.find(content, legacyCall, 1, true) ~= nil).to.equal(false)
+			end,
+		},
 	},
 }

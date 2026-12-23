@@ -581,5 +581,5 @@ hook.Add("AddToolMenuCategories", "IC2_MenuCategory", function()
 end)
 
 hook.Add("PopulateToolMenu", "IC2_Menu", function()
-	spawnmenu.AddToolMenuOption("Options", "Immersive_Cam", "IC2_Settings", getLocale().Name, "", "", populateIC2Panel)
+	spawnmenu.AddToolMenuOption("Options", "Immersive_Cam", "IC2_Settings", getLocale().Name, nil, nil, populateIC2Panel)
 end)
