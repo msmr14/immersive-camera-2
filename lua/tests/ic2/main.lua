@@ -33,5 +33,31 @@ return {
 				expect(string.find(content, legacyCall, 1, true) ~= nil).to.equal(false)
 			end,
 		},
+		{
+			name = "Scheduled melee hit does not execute for a dead owner",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local thinkPos = string.find(content, "function SWEP:Think()", 1, true)
+				expect(thinkPos ~= nil).to.equal(true)
+				local thinkBlock = string.sub(content, thinkPos, thinkPos + 900)
+				expect(string.find(thinkBlock, "ply:Alive()", 1, true) ~= nil).to.equal(true)
+				expect(string.find(thinkBlock, "self:ProcessHit()", 1, true) ~= nil).to.equal(true)
+				local cleanupPos = string.find(content, "local function ReleasePlayerHands(ply)", 1, true)
+				expect(cleanupPos ~= nil).to.equal(true)
+				local cleanupBlock = string.sub(content, cleanupPos, cleanupPos + 450)
+				expect(string.find(cleanupBlock, "active:SetMeleeTimestamp(0)", 1, true) ~= nil).to.equal(true)
+			end,
+		},
+		{
+			name = "Carry is released when the owner enters a vehicle",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local tickPos = string.find(content, "IC2Hands_CarryPhysicsTick", 1, true)
+				expect(tickPos ~= nil).to.equal(true)
+				local tickBlock = string.sub(content, tickPos, tickPos + 700)
+				expect(string.find(tickBlock, "ply:InVehicle()", 1, true) ~= nil).to.equal(true)
+				expect(string.find(tickBlock, "wep:ReleaseObject(false)", 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

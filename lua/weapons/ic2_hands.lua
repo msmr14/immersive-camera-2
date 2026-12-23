@@ -1271,7 +1271,7 @@ function SWEP:Think()
 		local meleeTime = self:GetMeleeTimestamp()
 		if meleeTime > 0 and now > meleeTime then
 			self:SetMeleeTimestamp(0)
-			self:ProcessHit()
+			if ply:Alive() then self:ProcessHit() end
 		end
 
 		local nextFire = self:GetNextPrimaryFire()
@@ -1378,6 +1378,11 @@ if SERVER then
 				continue
 			end
 
+			if ply:InVehicle() then
+				wep:ReleaseObject(false)
+				continue
+			end
+
 			if not ply:KeyDown(IN_ATTACK) then
 				wep:ReleaseObject(false)
 				continue
@@ -1392,6 +1397,7 @@ if SERVER then
 
 		local active = ply:GetActiveWeapon()
 		if IsValid(active) and active.IsIC2Hands and active.ReleaseObject then
+			active:SetMeleeTimestamp(0)
 			active:ReleaseObject(false)
 		end
 
