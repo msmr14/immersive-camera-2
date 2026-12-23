@@ -121,5 +121,41 @@ return {
 				expect(string.find(maintainBlock, "self:SetCarriedMass(totalMass)", 1, true) ~= nil).to.equal(true)
 			end,
 		},
+		{
+			name = "Physgun pickup is blocked for props held by another player",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local guardPos = string.find(content, "hook.Add(\"PhysgunPickup\", \"IC2Hands_PhysgunPickupGuard\"", 1, true)
+				expect(guardPos ~= nil).to.equal(true)
+				local serverPos = string.find(content, "IC2Hands_CarryPhysicsTick", 1, true)
+				expect(serverPos ~= nil).to.equal(true)
+				expect(guardPos > serverPos).to.equal(true)
+				local guardBlock = string.sub(content, guardPos, guardPos + 450)
+				expect(string.find(guardBlock, "_IC2_HeldBy", 1, true) ~= nil).to.equal(true)
+				expect(string.find(guardBlock, "GetOwner()", 1, true) ~= nil).to.equal(true)
+				expect(string.find(guardBlock, "~= ply", 1, true) ~= nil).to.equal(true)
+				expect(string.find(guardBlock, "return false", 1, true) ~= nil).to.equal(true)
+			end,
+		},
+		{
+			name = "Hands convar fallback matches shared config help and limits",
+			func = function()
+				local content = file.Read("weapons/ic2_hands.lua", "LUA") or ""
+				local oldMassHelp = "Maximum prop mass (kg) that can be carried with Hands"
+				local oldPushHelp = "Allow shoving players with Shift + LMB in passive Hands"
+				local oldDoorHelp = "Allow punching unlocked rotating doors open"
+				local newMassHelp = "Maximum prop mass (kg) players can carry with IC2 Hands"
+				local newPushHelp = "Allow shoving players with Shift + Primary Attack using IC2 Hands"
+				local newDoorHelp = "Allow kicking closed doors open with IC2 Hands"
+				expect(string.find(content, oldMassHelp, 1, true) == nil).to.equal(true)
+				expect(string.find(content, oldPushHelp, 1, true) == nil).to.equal(true)
+				expect(string.find(content, oldDoorHelp, 1, true) == nil).to.equal(true)
+				expect(string.find(content, newMassHelp, 1, true) ~= nil).to.equal(true)
+				expect(string.find(content, newPushHelp, 1, true) ~= nil).to.equal(true)
+				expect(string.find(content, newDoorHelp, 1, true) ~= nil).to.equal(true)
+				local createCall = "CreateConVar(name, defaultVal, SV_CVAR_FLAGS, helpText, minVal, maxVal)"
+				expect(string.find(content, createCall, 1, true) ~= nil).to.equal(true)
+			end,
+		},
 	},
 }

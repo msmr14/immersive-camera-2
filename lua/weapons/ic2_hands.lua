@@ -6,7 +6,7 @@ AddCSLuaFile()
 
 local SV_CVAR_FLAGS = SERVER and {FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY} or {FCVAR_REPLICATED}
 
-local function ResolveSharedConVar(key, name, defaultVal, helpText)
+local function ResolveSharedConVar(key, name, defaultVal, helpText, minVal, maxVal)
 	local internal = IC2 and IC2._I
 	if istable(internal) then
 		local entry = istable(internal.SV_CVARS) and internal.SV_CVARS[key]
@@ -24,32 +24,36 @@ local function ResolveSharedConVar(key, name, defaultVal, helpText)
 		return existing
 	end
 
-	return CreateConVar(name, defaultVal, SV_CVAR_FLAGS, helpText)
+	return CreateConVar(name, defaultVal, SV_CVAR_FLAGS, helpText, minVal, maxVal)
 end
 
 local CV_MAX_MASS = ResolveSharedConVar(
 	"hands_max_mass",
 	"sv_ic2_hands_max_mass",
 	"150",
-	"Maximum prop mass (kg) that can be carried with Hands"
+	"Maximum prop mass (kg) players can carry with IC2 Hands",
+	10,
+	500
 )
 local CV_LOADOUT = ResolveSharedConVar(
 	"hands_loadout",
 	"sv_ic2_hands_loadout",
 	"1",
-	"Auto-give IC2 Hands on spawn (0 = Off, 1 = Sandbox only, 2 = All gamemodes)"
+	"Auto-give IC2 Hands on spawn (0 = Off, 1 = Sandbox only, 2 = All gamemodes)",
+	0,
+	2
 )
 local CV_ALLOW_PUSH = ResolveSharedConVar(
 	"hands_allow_push",
 	"sv_ic2_hands_allow_push",
 	"1",
-	"Allow shoving players with Shift + LMB in passive Hands"
+	"Allow shoving players with Shift + Primary Attack using IC2 Hands"
 )
 local CV_DOOR_KICK = ResolveSharedConVar(
 	"hands_door_kick",
 	"sv_ic2_hands_door_kick",
 	"1",
-	"Allow punching unlocked rotating doors open"
+	"Allow kicking closed doors open with IC2 Hands"
 )
 local CV_PUSH_SCALE = GetConVar("phys_pushscale")
 
@@ -1425,6 +1429,16 @@ if SERVER then
 	hook.Add("PlayerDeath", "IC2Hands_DeathCleanup", ReleasePlayerHands)
 	hook.Add("PlayerSilentDeath", "IC2Hands_SilentDeathCleanup", ReleasePlayerHands)
 	hook.Add("PlayerDisconnected", "IC2Hands_DisconnectCleanup", ReleasePlayerHands)
+
+	hook.Add("PhysgunPickup", "IC2Hands_PhysgunPickupGuard", function(ply, ent)
+		if not IsValid(ent) then return end
+
+		local holder = ent._IC2_HeldBy
+		if not IsValid(holder) then return end
+
+		local holderPly = holder:GetOwner()
+		if not IsValid(holderPly) or holderPly ~= ply then return false end
+	end)
 
 	hook.Add("PlayerLoadout", "IC2Hands_PlayerLoadout", function(ply)
 		local mode = CV_LOADOUT:GetInt()
