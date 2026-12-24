@@ -63,8 +63,7 @@ local VEC_HIDE = Vector(0.001, 0.001, 0.001)
 local HULL_SIZE = 3.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
-local BODY_TRACE_RADIUS_SQR = 100
-local BODY_TRACE_TOP_Z = 72
+local HEAD_CAMERA_MIN_DIST_SQR = 36
 
 local HEAD_BONE_CANDIDATES = {
 	"ValveBiped.Bip01_Head1",
@@ -912,6 +911,9 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 		if CAM_TRACE_OUT.StartSolid then
 			hitPos = baseEyePos
+			blend = 0
+			S.drawBody = false
+			S.hideVM = false
 		elseif CAM_TRACE_OUT.Hit then
 			hitPos = CAM_TRACE_OUT.HitPos
 
@@ -922,7 +924,26 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 			local relX = hitPos.x - feetPos.x
 			local relY = hitPos.y - feetPos.y
 			local relZ = hitPos.z - feetPos.z
-			if relZ > 0 and relZ < BODY_TRACE_TOP_Z and (relX * relX + relY * relY) < BODY_TRACE_RADIUS_SQR then
+			local obbMins = ply:OBBMins()
+			local obbMaxs = ply:OBBMaxs()
+			if relX > obbMins.x - HULL_SIZE and relX < obbMaxs.x + HULL_SIZE
+				and relY > obbMins.y - HULL_SIZE and relY < obbMaxs.y + HULL_SIZE
+				and relZ > obbMins.z - HULL_SIZE and relZ < obbMaxs.z + HULL_SIZE then
+				blend = 0
+				S.drawBody = false
+				S.hideVM = false
+			end
+		end
+	end
+
+	-- TRACE_CAM filters out the local player, so in the no-hit branch the
+	-- final target can still sit inside the head/neck volume (steep pitch,
+	-- walk sway). Fall back to the weapon CalcView (blend 0) instead.
+	if blend ~= 0 and S.headBone and S.headBone >= 0 then
+		local headMat = ply:GetBoneMatrix(S.headBone)
+		if headMat then
+			local headPos = headMat:GetTranslation()
+			if hitPos:DistToSqr(headPos) < HEAD_CAMERA_MIN_DIST_SQR then
 				blend = 0
 				S.drawBody = false
 				S.hideVM = false
