@@ -22,6 +22,7 @@ local math_cos = math.cos
 local math_tan = math.tan
 local math_abs = math.abs
 local math_max = math.max
+local math_min = math.min
 local math_random = math.random
 local math_pi = math.pi
 local math_huge = math.huge
@@ -63,7 +64,7 @@ local VEC_HIDE = Vector(0.001, 0.001, 0.001)
 local HULL_SIZE = 3.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
-local HEAD_CAMERA_MIN_DIST_SQR = 36
+local CAM_BLOCK_FADE_RATE = 6
 
 local HEAD_BONE_CANDIDATES = {
 	"ValveBiped.Bip01_Head1",
@@ -83,6 +84,8 @@ local EYE_ATT_CANDIDATES = {
 
 local S = {
 	camWeight = 0,
+	camBlocked = false,
+	blockFade = false,
 	lastCalcFrame = -10,
 	drawBody = false,
 	hideVM = false,
@@ -300,6 +303,8 @@ local function resetDynamicState(angles, health)
 	end
 	S.drawBody = false
 	S.hideVM = false
+	S.camBlocked = false
+	S.blockFade = false
 	S.inADSHandoff = false
 	S.lastAimProgress = 0
 	S.hasContinuousADS = false
@@ -610,9 +615,17 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		S.lastAimProgress = aimProgress
 		S.hasContinuousADS = true
 	else
-		local target = canImmerse and 1 or 0
+		-- A latched body block pulls the weight target to zero at the slow
+		-- fade rate so the blend settles over frames instead of one cut.
+		local target = canImmerse and not S.camBlocked and 1 or 0
 		local rate = isAiming and math_max(CFG.transition * 2.5, 10) or CFG.transition
+		if S.camBlocked or S.blockFade then
+			rate = math_min(rate, CAM_BLOCK_FADE_RATE)
+		end
 		S.camWeight = math_Approach(S.camWeight, target, dt * rate)
+		if S.camWeight == target and not S.camBlocked then
+			S.blockFade = false
+		end
 		S.lastAimProgress = 1 - S.camWeight
 		S.hasContinuousADS = false
 	end
@@ -896,7 +909,7 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local blend = smoothStep(S.camWeight)
 
 	local hitPos = SCRATCH.camPos
-	if not noclip and blend ~= 0 then
+	if not noclip and (blend ~= 0 or S.camBlocked) then
 		local heldEnt = IsValid(activeWep) and activeWep.GetCarrying and activeWep:GetCarrying() or nil
 		packCameraFilter(ply, activeWep, heldEnt)
 
@@ -911,15 +924,15 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 		if CAM_TRACE_OUT.StartSolid then
 			hitPos = baseEyePos
-			blend = 0
-			S.drawBody = false
-			S.hideVM = false
+			S.camBlocked = true
+			S.blockFade = true
 		elseif CAM_TRACE_OUT.Hit then
 			hitPos = CAM_TRACE_OUT.HitPos
 
-			-- The player is filtered out of TRACE_CAM, so a wall hit can pull the
-			-- camera back inside the head/neck/torso volume. Fall back to the
-			-- weapon CalcView (blend 0) instead of rendering inside the body.
+			-- The player is filtered out of the trace, so a wall hit can pull
+			-- the target inside the expanded body volume. Latch the block so
+			-- the weight target above eases the camera out over several
+			-- frames instead of rendering from inside the body.
 			local feetPos = ply:GetPos()
 			local relX = hitPos.x - feetPos.x
 			local relY = hitPos.y - feetPos.y
@@ -929,25 +942,13 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 			if relX > obbMins.x - HULL_SIZE and relX < obbMaxs.x + HULL_SIZE
 				and relY > obbMins.y - HULL_SIZE and relY < obbMaxs.y + HULL_SIZE
 				and relZ > obbMins.z - HULL_SIZE and relZ < obbMaxs.z + HULL_SIZE then
-				blend = 0
-				S.drawBody = false
-				S.hideVM = false
+				S.camBlocked = true
+				S.blockFade = true
+			else
+				S.camBlocked = false
 			end
-		end
-	end
-
-	-- TRACE_CAM filters out the local player, so in the no-hit branch the
-	-- final target can still sit inside the head/neck volume (steep pitch,
-	-- walk sway). Fall back to the weapon CalcView (blend 0) instead.
-	if blend ~= 0 and S.headBone and S.headBone >= 0 then
-		local headMat = ply:GetBoneMatrix(S.headBone)
-		if headMat then
-			local headPos = headMat:GetTranslation()
-			if hitPos:DistToSqr(headPos) < HEAD_CAMERA_MIN_DIST_SQR then
-				blend = 0
-				S.drawBody = false
-				S.hideVM = false
-			end
+		else
+			S.camBlocked = false
 		end
 	end
 
