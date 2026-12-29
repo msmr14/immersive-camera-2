@@ -79,7 +79,7 @@ local C = {
 	MAX_SHAKE_ANG = 15,
 
 	EYE_OFFSET_MAX_XY = 18,
-	EYE_OFFSET_MAX_Z = 14,
+	EYE_OFFSET_MAX_Z = 20,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
 	MAX_BONE_RETRIES = 4,
@@ -100,13 +100,15 @@ local C = {
 	NECK_Z_PAD = 1.5,
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -14.0,
-	Z_FLOOR_CLAMP_MAX = 2.5,
-	MAX_CAM_DIST = 26,
+	Z_FLOOR_CLAMP_MAX = 20.0,
+	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
 
 	REALISM_FADE_START_DEG = 28,
 	REALISM_FADE_SPAN_DEG = 22,
+	REALISM_PITCH_FADE_START = 45,
+	REALISM_PITCH_FADE_SPAN = 30,
 	REALISM_MAX_PITCH = 3.5,
 	REALISM_MAX_YAW = 3.5,
 	REALISM_MAX_ROLL = 4.0,
@@ -1063,7 +1065,14 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 			local dr = math_AngleDifference(att.Ang.r, baseEyeAng.r)
 
 			local maxDiv = math_max(math_abs(dp), math_abs(dy), math_abs(dr))
-			local fade = 1 - math_Clamp((maxDiv - C.REALISM_FADE_START_DEG) / C.REALISM_FADE_SPAN_DEG, 0, 1)
+			local divFade = 1 - math_Clamp((maxDiv - C.REALISM_FADE_START_DEG) / C.REALISM_FADE_SPAN_DEG, 0, 1)
+			-- Fade head orientation delta near vertical poles so looking straight down never hits gimbal jerk
+			local pitchFade = 1 - math_Clamp(
+				(math_abs(baseEyeAng.p) - C.REALISM_PITCH_FADE_START) / C.REALISM_PITCH_FADE_SPAN,
+				0,
+				1
+			)
+			local fade = divFade * pitchFade
 			if fade > 0 then
 				headDeltaP = math_Clamp(dp, -C.REALISM_MAX_PITCH, C.REALISM_MAX_PITCH) * fade
 				headDeltaY = math_Clamp(dy, -C.REALISM_MAX_YAW, C.REALISM_MAX_YAW) * fade
@@ -1093,7 +1102,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 
 	-- Exponential mapping makes 1..20 feel visibly distinct (1 = rate 3, 10 = ~12, 20 = 60)
 	local headRate = 3.0 * math_exp((CFG.smooth - 1) * 0.1577)
-	local eyeRate = math_Clamp(headRate * 1.35, 4, 90)
+	local eyeRate = math_Clamp(headRate * 1.1, 4, 30)
 	if not S.hasEyeOff or crouchTransition then
 		S.smoothEyeOff.x = rawOffX
 		S.smoothEyeOff.y = rawOffY
