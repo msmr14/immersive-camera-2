@@ -795,18 +795,18 @@ end
 function SWEP:RestoreHeldGroup(group, groupCount, mainEnt, didToss)
 	for i = 1, groupCount do
 		local gEnt = group[i]
-		if not IsValid(gEnt) then continue end
+		if IsValid(gEnt) then
+			if gEnt._IC2_HeldBy == self then
+				gEnt._IC2_HeldBy = nil
+			end
 
-		if gEnt._IC2_HeldBy == self then
-			gEnt._IC2_HeldBy = nil
-		end
+			if gEnt ~= mainEnt then
+				clampEntityVelocities(gEnt, MAX_RELEASE_SPEED)
+			end
 
-		if gEnt ~= mainEnt then
-			clampEntityVelocities(gEnt, MAX_RELEASE_SPEED)
-		end
-
-		if self._RestoreCollisionSafe then
-			self._RestoreCollisionSafe(gEnt, didToss)
+			if self._RestoreCollisionSafe then
+				self._RestoreCollisionSafe(gEnt, didToss)
+			end
 		end
 	end
 end
@@ -1464,26 +1464,24 @@ if SERVER then
 		for wep in pairs(activeCarry) do
 			if not IsValid(wep) then
 				activeCarry[wep] = nil
-				continue
+			else
+				local ply = wep:GetOwner()
+				local invalid = not IsValid(ply)
+					or not ply:Alive()
+					or ply:InVehicle()
+					or ply:IsFrozen()
+					or ply:GetObserverMode() ~= OBS_MODE_NONE
+					or (ply.isArrested and ply:isArrested())
+					or ply:GetActiveWeapon() ~= wep
+					or not IsValid(wep.HeldEntity)
+					or not ply:KeyDown(IN_ATTACK)
+
+				if invalid then
+					wep:ReleaseObject(false)
+				else
+					wep:MaintainObjectPhysics()
+				end
 			end
-
-			local ply = wep:GetOwner()
-			local invalid = not IsValid(ply)
-				or not ply:Alive()
-				or ply:InVehicle()
-				or ply:IsFrozen()
-				or ply:GetObserverMode() ~= OBS_MODE_NONE
-				or (ply.isArrested and ply:isArrested())
-				or ply:GetActiveWeapon() ~= wep
-				or not IsValid(wep.HeldEntity)
-				or not ply:KeyDown(IN_ATTACK)
-
-			if invalid then
-				wep:ReleaseObject(false)
-				continue
-			end
-
-			wep:MaintainObjectPhysics()
 		end
 	end)
 

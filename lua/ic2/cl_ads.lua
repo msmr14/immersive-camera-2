@@ -341,7 +341,7 @@ local function getImmerseState(ply)
 	return true, isAiming, aimProgress, false
 end
 
-local function shouldHideViewModel(ply, wep)
+local function shouldHideViewModel(_, wep)
 	local s = I.S
 	if not s or not isActiveThisFrame() or not s.drawBody or not s.hideVM or not CFG.hide_viewmodel then
 		return false

@@ -686,18 +686,18 @@ local function buildHeadSubtree(ply, headBone)
 		local parent = subtree[readIdx]
 		readIdx = readIdx + 1
 		local children = ply:GetChildBones(parent)
-		if not children then continue end
-
-		for i = 1, #children do
-			local child = children[i]
-			if child and child >= 0 and not seen[child] then
-				local cname = ply:GetBoneName(child)
-				local validName = cname and cname ~= "__INVALIDBONE__"
-				local protected = not validName or nameContainsAny(string_lower(cname), LIMB_PROTECT_WORDS)
-				if not protected then
-					seen[child] = true
-					writeIdx = writeIdx + 1
-					subtree[writeIdx] = child
+		if children then
+			for i = 1, #children do
+				local child = children[i]
+				if child and child >= 0 and not seen[child] then
+					local cname = ply:GetBoneName(child)
+					local validName = cname and cname ~= "__INVALIDBONE__"
+					local protected = not validName or nameContainsAny(string_lower(cname), LIMB_PROTECT_WORDS)
+					if not protected then
+						seen[child] = true
+						writeIdx = writeIdx + 1
+						subtree[writeIdx] = child
+					end
 				end
 			end
 		end
