@@ -292,7 +292,8 @@ local function getImmerseState(ply)
 		or isPlayerInExternalVehicle(ply)
 		or ply:GetViewEntity() ~= ply
 		or ply:GetObserverMode() ~= OBS_MODE_NONE
-		or (g_VR ~= nil and g_VR.active == true) then
+		or (g_VR ~= nil and g_VR.active == true)
+		or (ARC9 ~= nil and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw)) then
 		return false, false, nil, true
 	end
 

@@ -32,11 +32,14 @@ local math_tan = math.tan
 local math_abs = math.abs
 local math_max = math.max
 local math_min = math.min
+local math_sqrt = math.sqrt
 local math_random = math.random
 local math_pi = math.pi
 local math_AngleDifference = math.AngleDifference
 local WorldToLocal = WorldToLocal
 local LocalToWorld = LocalToWorld
+local ScrW = ScrW
+local ScrH = ScrH
 
 local bit_band = bit.band
 local string_find = string.find
@@ -113,8 +116,11 @@ local C = {
 	MAX_PROC_PITCH = 6.0,
 	MAX_PROC_ROLL = 6.0,
 
-	ADS_VM_HANDOFF_THRESHOLD = 0.03,
-	ADS_VM_MATCH_END = 0.85,
+	ADS_VM_HANDOFF_THRESHOLD = 0.002,
+	ADS_VM_MATCH_END = 0.90,
+	NECK_TUCK_DIST = 2.0,
+	CONT_ADS_RATE_MIN = 14,
+	WALL_ZNEAR_PAD = 0.35,
 	WM_MAX_LOCAL_DIST_SQR = 2500,
 	WM_MAX_FORWARD_DIST = 65,
 	WM_MIN_SCALE = 0.5,
@@ -133,7 +139,7 @@ local C = {
 
 -- Non-zero scale preserves an invertible bone matrix (avoids NaN shadow/render artifacts)
 local VEC_HIDE = Vector(0.001, 0.001, 0.001)
-local HULL_SIZE = 2.5
+local HULL_SIZE = 4.0
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
 
@@ -247,8 +253,10 @@ local S = {
 	isHeadHiddenThisPass = false,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
+	hiddenNeckBone = nil,
 	hiddenHeadModel = "",
 	savedHeadScale = Vector(1, 1, 1),
+	savedNeckScale = Vector(1, 1, 1),
 	boneCallbackEnt = nil,
 	boneCallbackID = nil,
 
@@ -449,10 +457,14 @@ local function restoreHeadPass(invalidateCache)
 
 	local ply = S.hiddenHeadPly
 	local hBone = S.hiddenHeadBone
-	if IsValid(ply) and hBone and ply:GetModel() == S.hiddenHeadModel then
+	local nBone = S.hiddenNeckBone
+	if IsValid(ply) and ply:GetModel() == S.hiddenHeadModel then
 		local boneCount = ply:GetBoneCount()
-		if hBone >= 0 and hBone < boneCount then
+		if hBone and hBone >= 0 and hBone < boneCount then
 			ply:ManipulateBoneScale(hBone, S.savedHeadScale)
+		end
+		if nBone and nBone >= 0 and nBone < boneCount then
+			ply:ManipulateBoneScale(nBone, S.savedNeckScale)
 		end
 		if invalidateCache then
 			ply:InvalidateBoneCache()
@@ -461,6 +473,7 @@ local function restoreHeadPass(invalidateCache)
 
 	S.hiddenHeadPly = nil
 	S.hiddenHeadBone = nil
+	S.hiddenNeckBone = nil
 	S.hiddenHeadModel = ""
 end
 
@@ -476,19 +489,47 @@ local function collapseHeadSubtree(ply)
 	local headMat = ply:GetBoneMatrix(headBone)
 	if not headMat then return end
 
+	-- Tuck the collapsed head/neck anchor slightly down inside the collar to eliminate the neck cone
 	local headPos = headMat:GetTranslation()
+	if S.spineBone and S.spineBone >= 0 and S.spineBone < boneCount then
+		local spineMat = ply:GetBoneMatrix(S.spineBone)
+		if spineMat then
+			local spinePos = spineMat:GetTranslation()
+			local dx = spinePos.x - headPos.x
+			local dy = spinePos.y - headPos.y
+			local dz = spinePos.z - headPos.z
+			local len = math_sqrt(dx * dx + dy * dy + dz * dz)
+			if len > 1 then
+				local step = math_min(C.NECK_TUCK_DIST, len * 0.5) / len
+				headPos.x = headPos.x + dx * step
+				headPos.y = headPos.y + dy * step
+				headPos.z = headPos.z + dz * step
+			end
+		end
+	else
+		headPos.z = headPos.z - C.NECK_TUCK_DIST
+	end
+
 	for i = 1, count do
 		local bone = subtree[i]
 		if bone and bone >= 0 and bone < boneCount then
 			local mat = i == 1 and headMat or ply:GetBoneMatrix(bone)
 			if mat then
 				mat:SetScale(VEC_HIDE)
-				if i > 1 then
-					mat:SetTranslation(headPos)
-				end
+				mat:SetTranslation(headPos)
 				-- Guard against bones marked unwriteable outside SetupBones
 				pcall(ply.SetBoneMatrix, ply, bone, mat)
 			end
+		end
+	end
+
+	local nBone = S.hiddenNeckBone or S.neckBone
+	if nBone and nBone >= 0 and nBone < boneCount then
+		local neckMat = ply:GetBoneMatrix(nBone)
+		if neckMat then
+			neckMat:SetScale(VEC_HIDE)
+			neckMat:SetTranslation(headPos)
+			pcall(ply.SetBoneMatrix, ply, nBone, neckMat)
 		end
 	end
 end
@@ -1062,6 +1103,20 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	CAM_FILTER[3] = nil
 
 	if CAM_TRACE_OUT.StartSolid then
+		-- Retry from hull center (always inside open space when player is pressed into a corner)
+		local pPos = ply:GetPos()
+		TRACE_CAM.start.x = pPos.x
+		TRACE_CAM.start.y = pPos.y
+		TRACE_CAM.start.z = pPos.z + (ply:Crouching() and 18 or 32)
+		TRACE_CAM.endpos:Set(SCRATCH.camPos)
+		packCameraFilter(ply, activeWep, heldEnt)
+		util_TraceHull(TRACE_CAM)
+		CAM_FILTER[1] = nil
+		CAM_FILTER[2] = nil
+		CAM_FILTER[3] = nil
+		if not CAM_TRACE_OUT.StartSolid and CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos) then
+			return CAM_TRACE_OUT.HitPos, CAM_TRACE_OUT.HitPos:Distance(baseEyePos)
+		end
 		return baseEyePos, 0
 	end
 
@@ -1222,6 +1277,7 @@ end
 hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	if S.inWeaponCalcView or ply ~= LocalPlayer() or not IsValid(ply) then return end
 	if render_GetRenderTarget() ~= nil then return end
+	if ARC9 and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw) then return end
 
 	if not ply:Alive() then
 		hardStopCamera(angles, 0)
@@ -1242,15 +1298,17 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		return
 	end
 
+	local contADS = aimProgress ~= nil
+		and (isAiming or aimProgress > 0.001)
+		and CFG.ads_mode == 0
+		and SV_CVARS.ads.cvar:GetBool()
 	if isNewSimFrame then
 		S.lastSimFrame = curFrame
 
-		local contADS = aimProgress ~= nil
-			and (isAiming or aimProgress > 0.001)
-			and CFG.ads_mode == 0
-			and SV_CVARS.ads.cvar:GetBool()
 		if contADS then
-			S.camWeight = math_Clamp(1 - aimProgress, 0, 1)
+			local target = math_Clamp(1 - aimProgress, 0, 1)
+			local rate = math_max(CFG.transition * 3.5, C.CONT_ADS_RATE_MIN)
+			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
 			S.lastAimProgress = aimProgress
 		else
 			local target = canImmerse and 1 or 0
@@ -1363,7 +1421,8 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local oz = Lerp(adsLerp, CFG.offset_z, CFG.ads_offset_z)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
-	local blend = smoothStep(S.camWeight)
+	-- Avoid double-easing continuous weapon sight progress (already eased by ARC9/TFA/TacRP)
+	local blend = contADS and S.camWeight or smoothStep(S.camWeight)
 	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
 	applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov * effFovScale, ox, oy, oz, dynZ)
 	local hitPos, wallDist = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
@@ -1371,6 +1430,14 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
 	if not isFiniteVector(VIEW_DATA.origin) then
 		VIEW_DATA.origin:Set(baseEyePos)
+	elseif not noclip and blend > 0 and blend < 1 then
+		-- Prevent weapon CalcView shake/recoil in baseOrigin from poking through oblique walls mid-blend
+		SCRATCH.camPos:Set(VIEW_DATA.origin)
+		local finalHit, finalDist = clampCameraToWorld(ply, activeWep, baseEyePos, false, 1)
+		VIEW_DATA.origin:Set(finalHit)
+		if finalDist ~= nil and (wallDist == nil or finalDist < wallDist) then
+			wallDist = finalDist
+		end
 	end
 
 	-- Keep camera always active (never auto-disable near walls/corners); head hiding stays on
@@ -1402,7 +1469,14 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 15, 130) or baseFov
 	local targetZNear = Lerp(blend, 3.0, CFG.znear)
 	if wallDist ~= nil then
-		targetZNear = math_min(targetZNear, math_max(0.5, wallDist + HULL_SIZE - 0.5))
+		-- Cap znear using the true frustum corner diagonal so oblique walls can never be clipped through
+		local sh = ScrH()
+		local aspect = sh > 0 and (ScrW() / sh) or 1.7778
+		local tanH = math_tan(VIEW_DATA.fov * C.DEG2RAD_HALF)
+		local tanV = tanH / math_max(aspect, 0.5)
+		local diagFactor = math_sqrt(1 + tanH * tanH + tanV * tanV)
+		local maxSafeZNear = (HULL_SIZE - C.WALL_ZNEAR_PAD) / diagFactor
+		targetZNear = math_min(targetZNear, math_max(0.5, maxSafeZNear))
 	end
 	VIEW_DATA.znear = math_Clamp(targetZNear, 0.5, 3.5)
 	VIEW_DATA.drawviewer = S.drawBody
@@ -1417,6 +1491,7 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	if bit_band(flags or 0, C.STUDIO_SHADOW_FLAG) ~= 0 then return end
 	if bit_band(flags or 0, C.STUDIO_SSAO_FLAG) ~= 0 then return end
 	if render_GetRenderTarget() ~= nil then return end
+	if ARC9 and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw) then return end
 	if ply:GetModel() ~= S.lastModel or ply:GetBoneCount() ~= S.lastBoneCount then return end
 	if S.headBone >= S.lastBoneCount then return end
 
@@ -1427,10 +1502,25 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	S.hiddenHeadBone = S.headBone
 	S.hiddenHeadModel = S.lastModel
 
-	-- Force DrawModel to rebuild bones so ManipulateBoneScale + BuildBonePositions
-	-- actually hide the head/glasses on every frame (even if bones were cached earlier).
+	local nBone = S.neckBone
+	if nBone and nBone >= 0 and nBone < S.lastBoneCount then
+		S.savedNeckScale:Set(ply:GetManipulateBoneScale(nBone))
+		S.hiddenNeckBone = nBone
+		ply:ManipulateBoneScale(nBone, VEC_HIDE)
+	else
+		S.hiddenNeckBone = nil
+	end
+
 	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
-	ply:InvalidateBoneCache()
+
+	-- Respect ARC9 TPIK: if ARC9 already ran DoTPIK on this frame, never invalidate its solved arm bones
+	local wep = ply:GetActiveWeapon()
+	local tpikAlreadyRan = IsValid(wep) and wep.ARC9 and ply.ARC9LastTPIKTick == FrameNumber()
+	if tpikAlreadyRan then
+		collapseHeadSubtree(ply)
+	else
+		ply:InvalidateBoneCache()
+	end
 end)
 
 hook.Add("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK", function(_, ply)
@@ -1446,7 +1536,7 @@ local function captureMirroredWorldModelPose(ply)
 	end
 
 	local wep = ply:GetActiveWeapon()
-	if not IsValid(wep) or not wep.ARC9 or not wep.MirrorVMWM or not isfunction(wep.GetWM) then
+	if not IsValid(wep) or not wep.ARC9 or not isfunction(wep.GetWM) then
 		resetWeaponPoseCache()
 		return
 	end
