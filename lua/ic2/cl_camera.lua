@@ -77,12 +77,14 @@ local MAX_SHAKE_DIST_SQR = MAX_SHAKE_DIST * MAX_SHAKE_DIST
 local MAX_SHAKE_ANG = 15
 
 local EYE_BASE_FORWARD = 2.0
+local LOOK_DOWN_MIN_FWD = 7.5
+local LOOK_DOWN_START_PITCH = 15
+local LOOK_DOWN_SPAN_PITCH = 70
+local LOOK_DOWN_MIN_OFF_Z = -4
 local EYE_OFFSET_MAX_XY = 14
 local EYE_OFFSET_MAX_Z = 10
 local EYE_OFFSET_MAX_DIST_SQR = 3600
 local EYE_ATT_RETRY_INTERVAL = 0.5
-local PITCH_FADE_START = 60
-local PITCH_FADE_SPAN = 28
 
 local REALISM_FADE_START_DEG = 28
 local REALISM_FADE_SPAN_DEG = 22
@@ -278,6 +280,7 @@ local SCRATCH = {
 	accel = Vector(0, 0, 0),
 	targetAng = Angle(0, 0, 0),
 	desiredAng = Angle(0, 0, 0),
+	yawAng = Angle(0, 0, 0),
 	wepOrigin = Vector(0, 0, 0),
 	wepAngles = Angle(0, 0, 0),
 	vmOldPos = Vector(0, 0, 0),
@@ -794,13 +797,13 @@ end
 local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local rawOffX, rawOffY, rawOffZ = 0, 0, 0
 	local headDeltaP, headDeltaY, headDeltaR = 0, 0, 0
-	local pitchFade = 1 - math_Clamp((math_abs(baseEyeAng.p) - PITCH_FADE_START) / PITCH_FADE_SPAN, 0, 1)
 
 	local att = S.eyeAttID and ply:GetAttachment(S.eyeAttID)
 	if att and att.Pos and not att.Pos:IsZero() and att.Pos:DistToSqr(baseEyePos) < EYE_OFFSET_MAX_DIST_SQR then
-		rawOffX = math_Clamp(att.Pos.x - baseEyePos.x, -EYE_OFFSET_MAX_XY, EYE_OFFSET_MAX_XY) * pitchFade
-		rawOffY = math_Clamp(att.Pos.y - baseEyePos.y, -EYE_OFFSET_MAX_XY, EYE_OFFSET_MAX_XY) * pitchFade
-		rawOffZ = math_Clamp(att.Pos.z - baseEyePos.z, -EYE_OFFSET_MAX_Z, EYE_OFFSET_MAX_Z) * pitchFade
+		local minOffZ = baseEyeAng.p > LOOK_DOWN_START_PITCH and LOOK_DOWN_MIN_OFF_Z or -EYE_OFFSET_MAX_Z
+		rawOffX = math_Clamp(att.Pos.x - baseEyePos.x, -EYE_OFFSET_MAX_XY, EYE_OFFSET_MAX_XY)
+		rawOffY = math_Clamp(att.Pos.y - baseEyePos.y, -EYE_OFFSET_MAX_XY, EYE_OFFSET_MAX_XY)
+		rawOffZ = math_Clamp(att.Pos.z - baseEyePos.z, minOffZ, EYE_OFFSET_MAX_Z)
 
 		if CFG.realism and isFiniteAngle(att.Ang) then
 			local dp = math_AngleDifference(att.Ang.p, baseEyeAng.p)
@@ -1221,16 +1224,26 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		adsLerp = smoothStep(aimProgress ~= nil and aimProgress or 1)
 	end
 
-	local ox = Lerp(adsLerp, CFG.offset_x, CFG.ads_offset_x) + EYE_BASE_FORWARD
+	local ox = Lerp(adsLerp, CFG.offset_x, CFG.ads_offset_x)
 	local oy = Lerp(adsLerp, CFG.offset_y, CFG.ads_offset_y)
 	local oz = Lerp(adsLerp, CFG.offset_z, CFG.ads_offset_z)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
-	local fwd = SCRATCH.targetAng:Forward()
-	local rgt = SCRATCH.targetAng:Right()
-	SCRATCH.camPos.x = SCRATCH.eyePos.x + SCRATCH.shakePos.x + fwd.x * ox + rgt.x * oy
-	SCRATCH.camPos.y = SCRATCH.eyePos.y + SCRATCH.shakePos.y + fwd.y * ox + rgt.y * oy
-	SCRATCH.camPos.z = SCRATCH.eyePos.z + SCRATCH.shakePos.z + fwd.z * ox + rgt.z * oy + oz + dynZ
+	-- Keep forward clearance horizontal so pitching straight down never dives into the torso
+	SCRATCH.yawAng.p = 0
+	SCRATCH.yawAng.y = baseEyeAng.y
+	SCRATCH.yawAng.r = 0
+	local yawFwd = SCRATCH.yawAng:Forward()
+	local yawRgt = SCRATCH.yawAng:Right()
+	local eyeFwdDist = (SCRATCH.eyePos.x - baseEyePos.x) * yawFwd.x
+		+ (SCRATCH.eyePos.y - baseEyePos.y) * yawFwd.y
+	local downT = math_Clamp((baseEyeAng.p - LOOK_DOWN_START_PITCH) / LOOK_DOWN_SPAN_PITCH, 0, 1)
+	local minFwd = EYE_BASE_FORWARD + downT * LOOK_DOWN_MIN_FWD
+	local totalFwd = math_max(0, minFwd - eyeFwdDist) + ox
+
+	SCRATCH.camPos.x = SCRATCH.eyePos.x + SCRATCH.shakePos.x + yawFwd.x * totalFwd + yawRgt.x * oy
+	SCRATCH.camPos.y = SCRATCH.eyePos.y + SCRATCH.shakePos.y + yawFwd.y * totalFwd + yawRgt.y * oy
+	SCRATCH.camPos.z = SCRATCH.eyePos.z + SCRATCH.shakePos.z + oz + dynZ
 
 	local blend = smoothStep(S.camWeight)
 	local hitPos = updateBodyClipTrace(ply, activeWep, baseEyePos, noclip, blend, now)
