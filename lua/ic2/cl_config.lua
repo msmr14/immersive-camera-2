@@ -23,8 +23,8 @@ local CL_DEFAULTS = {
 	cl_immersive_cam_ads_offset_z = "0",
 	cl_immersive_cam_realism = "1",
 	cl_immersive_cam_intensity = "1.0",
-	cl_immersive_cam_smooth = "15",
-	cl_immersive_cam_transition = "4",
+	cl_immersive_cam_smooth = "12",
+	cl_immersive_cam_transition = "6",
 	cl_immersive_cam_fov_scale = "1.0",
 	cl_immersive_cam_offset_x = "0",
 	cl_immersive_cam_offset_y = "0",
@@ -51,8 +51,8 @@ local CL_PRESETS = {
 	comfort = {
 		realism = "0",
 		intensity = "0.5",
-		smooth = "25",
-		transition = "6",
+		smooth = "18",
+		transition = "8",
 		znear = "2.0",
 		roll_lean = "0",
 		landing_dip = "0",
@@ -68,8 +68,8 @@ local CL_PRESETS = {
 	tactical = {
 		realism = "1",
 		intensity = "0.75",
-		smooth = "20",
-		transition = "6",
+		smooth = "14",
+		transition = "7",
 		znear = "2.0",
 		roll_lean = "0",
 		landing_dip = "1",
@@ -85,8 +85,8 @@ local CL_PRESETS = {
 	bodycam = {
 		realism = "1",
 		intensity = "1.0",
-		smooth = "14",
-		transition = "4.5",
+		smooth = "8",
+		transition = "5",
 		znear = "2.0",
 		roll_lean = "1",
 		landing_dip = "1",
@@ -147,7 +147,7 @@ local CL_CVARS = {
 	),
 	offset_x = CreateClientConVar(
 		"cl_immersive_cam_offset_x", CL_DEFAULTS.cl_immersive_cam_offset_x, true, false,
-		"Camera forward/backward offset", BOUNDS.offset_min, BOUNDS.offset_max
+		"Camera forward offset (0..8u)", BOUNDS.offset_x_min, BOUNDS.offset_x_max
 	),
 	offset_y = CreateClientConVar(
 		"cl_immersive_cam_offset_y", CL_DEFAULTS.cl_immersive_cam_offset_y, true, false,
@@ -155,7 +155,7 @@ local CL_CVARS = {
 	),
 	offset_z = CreateClientConVar(
 		"cl_immersive_cam_offset_z", CL_DEFAULTS.cl_immersive_cam_offset_z, true, false,
-		"Camera up/down offset", BOUNDS.offset_min, BOUNDS.offset_max
+		"Camera up/down offset (-1..6u)", BOUNDS.offset_z_min, BOUNDS.offset_z_max
 	),
 	draw_dot = CreateClientConVar(
 		"cl_immersive_cam_draw_dot", CL_DEFAULTS.cl_immersive_cam_draw_dot, true, false,
@@ -315,9 +315,9 @@ local function refreshClientConfig(force)
 	CFG.smooth = math_Clamp(CL_CVARS.smooth:GetFloat(), BOUNDS.smooth_min, BOUNDS.smooth_max)
 	CFG.transition = math_Clamp(CL_CVARS.transition:GetFloat(), BOUNDS.transition_min, BOUNDS.transition_max)
 	CFG.fov_scale = math_Clamp(CL_CVARS.fov_scale:GetFloat(), BOUNDS.fov_scale_min, BOUNDS.fov_scale_max)
-	CFG.offset_x = math_Clamp(CL_CVARS.offset_x:GetFloat(), BOUNDS.offset_min, BOUNDS.offset_max)
+	CFG.offset_x = math_Clamp(CL_CVARS.offset_x:GetFloat(), BOUNDS.offset_x_min, BOUNDS.offset_x_max)
 	CFG.offset_y = math_Clamp(CL_CVARS.offset_y:GetFloat(), BOUNDS.offset_min, BOUNDS.offset_max)
-	CFG.offset_z = math_Clamp(CL_CVARS.offset_z:GetFloat(), BOUNDS.offset_min, BOUNDS.offset_max)
+	CFG.offset_z = math_Clamp(CL_CVARS.offset_z:GetFloat(), BOUNDS.offset_z_min, BOUNDS.offset_z_max)
 	CFG.draw_dot = CL_CVARS.draw_dot:GetBool()
 	CFG.dot_size = math_Clamp(CL_CVARS.dot_size:GetInt(), BOUNDS.dot_size_min, BOUNDS.dot_size_max)
 	CFG.dot_style = math_Clamp(CL_CVARS.dot_style:GetInt(), BOUNDS.dot_style_min, BOUNDS.dot_style_max)

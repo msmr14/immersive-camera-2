@@ -92,30 +92,30 @@ local LOCALES = {
 		SpeedFOVDesc = "Subtle FOV expansion during high-speed movement or falling.",
 		Flinch = "Directional Damage Flinch",
 		FlinchDesc = "Camera recoils away from incoming damage direction.",
-		Saccades = "Micro Eye Saccades",
-		SaccadesDesc = "Subtle eye focus shifts at low movement speeds.",
+		Saccades = "Micro Eye Saccades (standing jitter)",
+		SaccadesDesc = "Tiny idle gaze shifts while standing nearly still.",
 		Heartbeat = "Critical Health Pulse",
 		HeartbeatDesc = "Crimson vignette and heartbeat pulse at 25 HP or lower.",
 		WindRush = "Velocity Wind Rush",
 		WindRushDesc = "Dynamic wind rushing audio at high speeds or falling.",
 		TuningGroup = "Tuning & Offsets",
-		Smooth = "Camera Smoothing",
-		SmoothDesc = "Higher = snappier & less sickness. Lower = heavier lag.",
-		Transition = "Transition Speed",
-		TransitionDesc = "How fast the camera blends in and out.",
+		Smooth = "Head Tracking Response (1-20)",
+		SmoothDesc = "Controls head-bone & eye inertia only (1 = heavy, 20 = instant; not mouse look).",
+		Transition = "Transition Speed (1-15)",
+		TransitionDesc = "How fast camera blends in/out and follows ADS.",
 		FovScale = "FOV Scale",
 		FovScaleDesc = "Multiplier applied to camera FOV (0.70 - 1.40, 1.0 = default).",
-		ZNear = "Near Clip (ZNear)",
-		ZNearDesc = "Increase to clip away chest interior; decrease to keep close hands visible.",
-		OffsetX = "Offset X (Forward/Back)",
-		OffsetXDesc = "Forward/back offset relative to eye position (body clearance floor enforced).",
+		ZNear = "Near Clip (ZNear, 1.0-3.5)",
+		ZNearDesc = "Auto-clamped near walls. Raise to clip collar; lower for close hands.",
+		OffsetX = "Offset X (Forward, 0-8)",
+		OffsetXDesc = "Pushes camera forward from eyes (body clearance floor enforced).",
 		OffsetY = "Offset Y (Left/Right)",
 		OffsetYDesc = "Moves the camera left or right.",
-		OffsetZ = "Offset Z (Up/Down)",
-		OffsetZDesc = "Moves the camera up or down.",
-		ADSOffsetX = "ADS Offset X",
-		ADSOffsetY = "ADS Offset Y",
-		ADSOffsetZ = "ADS Offset Z",
+		OffsetZ = "Offset Z (Up/Down, -1 to 6)",
+		OffsetZDesc = "Moves camera vertically above the collar floor.",
+		ADSOffsetX = "ADS Offset X (Mode 2 only)",
+		ADSOffsetY = "ADS Offset Y (Mode 2 only)",
+		ADSOffsetZ = "ADS Offset Z (Mode 2 only)",
 		Reset = "Reset Client Settings",
 		ResetConfirm = "Reset all IC2 client settings to default values?",
 		Yes = "Yes",
@@ -197,30 +197,30 @@ local LOCALES = {
 		SpeedFOVDesc = "Расширение поля зрения при быстром движении и падении.",
 		Flinch = "Отдача камеры от урона",
 		FlinchDesc = "Отклонение камеры в сторону от источника урона.",
-		Saccades = "Микросаккады глаз",
-		SaccadesDesc = "Микросмещения взгляда при малой скорости движения.",
+		Saccades = "Микросаккады (дрожь стоя)",
+		SaccadesDesc = "Мелкие смещения взгляда, когда стоишь почти на месте.",
 		Heartbeat = "Пульсация при низком HP",
 		HeartbeatDesc = "Виньетка и стук сердца при здоровье 25 HP и ниже.",
 		WindRush = "Шум ветра на скорости",
 		WindRushDesc = "Нарастающий шум ветра при падении и высокой скорости.",
 		TuningGroup = "Калибровка и смещения",
-		Smooth = "Сглаживание камеры",
-		SmoothDesc = "Выше = отзывчивее и меньше укачивает. Ниже = сильнее инерция.",
-		Transition = "Скорость перехода",
-		TransitionDesc = "Как быстро камера входит и выходит из иммерсивного режима.",
+		Smooth = "Отклик головы (1-20)",
+		SmoothDesc = "Только для инерции кости головы и глаз (1 = тяжелее, 20 = мгновенно; не мышь).",
+		Transition = "Скорость перехода (1-15)",
+		TransitionDesc = "Скорость входа/выхода камеры и перехода в ADS.",
 		FovScale = "Масштаб FOV",
 		FovScaleDesc = "Множитель поля зрения (0.70 - 1.40, 1.0 = стандарт).",
-		ZNear = "Ближняя плоскость (ZNear)",
-		ZNearDesc = "Увеличьте, если просвечивает грудь; уменьшите, если обрезаются руки.",
-		OffsetX = "Смещение X (Вперёд/Назад)",
-		OffsetXDesc = "Смещение вперёд/назад от глаз (защита от проникновения в тело всегда активна).",
+		ZNear = "Ближняя плоскость (1.0-3.5)",
+		ZNearDesc = "У стен зажимается автоматически. Выше = меньше ткани; ниже = ближе руки.",
+		OffsetX = "Смещение X (Вперёд, 0-8)",
+		OffsetXDesc = "Двигает камеру вперёд от глаз (защита от тела всегда активна).",
 		OffsetY = "Смещение Y (Влево/Вправо)",
 		OffsetYDesc = "Двигает камеру влево или вправо.",
-		OffsetZ = "Смещение Z (Вверх/Вниз)",
-		OffsetZDesc = "Двигает камеру вверх или вниз.",
-		ADSOffsetX = "ADS Смещение X",
-		ADSOffsetY = "ADS Смещение Y",
-		ADSOffsetZ = "ADS Смещение Z",
+		OffsetZ = "Смещение Z (Вверх/Вниз, -1..6)",
+		OffsetZDesc = "Двигает камеру по высоте выше границы воротника.",
+		ADSOffsetX = "ADS Смещение X (только режим 2)",
+		ADSOffsetY = "ADS Смещение Y (только режим 2)",
+		ADSOffsetZ = "ADS Смещение Z (только режим 2)",
 		Reset = "Сбросить клиентские настройки",
 		ResetConfirm = "Сбросить все клиентские настройки IC2 к значениям по умолчанию?",
 		Yes = "Да",
@@ -793,7 +793,7 @@ local function populateIC2Panel(panel)
 		tonumber(d.cl_immersive_cam_znear))
 	tuneForm:ControlHelp(L.ZNearDesc)
 
-	addClientSlider(tuneForm, L.OffsetX, "cl_immersive_cam_offset_x", b.offset_min, b.offset_max, 1,
+	addClientSlider(tuneForm, L.OffsetX, "cl_immersive_cam_offset_x", b.offset_x_min, b.offset_x_max, 1,
 		tonumber(d.cl_immersive_cam_offset_x))
 	tuneForm:ControlHelp(L.OffsetXDesc)
 
@@ -801,16 +801,40 @@ local function populateIC2Panel(panel)
 		tonumber(d.cl_immersive_cam_offset_y))
 	tuneForm:ControlHelp(L.OffsetYDesc)
 
-	addClientSlider(tuneForm, L.OffsetZ, "cl_immersive_cam_offset_z", b.offset_min, b.offset_max, 1,
+	addClientSlider(tuneForm, L.OffsetZ, "cl_immersive_cam_offset_z", b.offset_z_min, b.offset_z_max, 1,
 		tonumber(d.cl_immersive_cam_offset_z))
 	tuneForm:ControlHelp(L.OffsetZDesc)
 
-	addClientSlider(tuneForm, L.ADSOffsetX, "cl_immersive_cam_ads_offset_x", b.ads_offset_min, b.ads_offset_max, 1,
-		tonumber(d.cl_immersive_cam_ads_offset_x))
-	addClientSlider(tuneForm, L.ADSOffsetY, "cl_immersive_cam_ads_offset_y", b.ads_offset_min, b.ads_offset_max, 1,
-		tonumber(d.cl_immersive_cam_ads_offset_y))
-	addClientSlider(tuneForm, L.ADSOffsetZ, "cl_immersive_cam_ads_offset_z", b.ads_offset_min, b.ads_offset_max, 1,
-		tonumber(d.cl_immersive_cam_ads_offset_z))
+	local adsOffsetSliders = {
+		addClientSlider(tuneForm, L.ADSOffsetX, "cl_immersive_cam_ads_offset_x", b.ads_offset_min, b.ads_offset_max, 1,
+			tonumber(d.cl_immersive_cam_ads_offset_x)),
+		addClientSlider(tuneForm, L.ADSOffsetY, "cl_immersive_cam_ads_offset_y", b.ads_offset_min, b.ads_offset_max, 1,
+			tonumber(d.cl_immersive_cam_ads_offset_y)),
+		addClientSlider(tuneForm, L.ADSOffsetZ, "cl_immersive_cam_ads_offset_z", b.ads_offset_min, b.ads_offset_max, 1,
+			tonumber(d.cl_immersive_cam_ads_offset_z)),
+	}
+	local adsModeCvar = GetConVar("cl_immersive_cam_ads_mode")
+	local function updateADSOffsetEnabled()
+		local enabled = adsModeCvar and adsModeCvar:GetInt() == 2 or false
+		for i = 1, #adsOffsetSliders do
+			if IsValid(adsOffsetSliders[i]) then
+				adsOffsetSliders[i]:SetEnabled(enabled)
+			end
+		end
+	end
+	updateADSOffsetEnabled()
+	local oldThink = tuneForm.Think
+	local lastADSMode = adsModeCvar and adsModeCvar:GetInt() or 0
+	tuneForm.Think = function(self)
+		if oldThink then oldThink(self) end
+		if adsModeCvar then
+			local curMode = adsModeCvar:GetInt()
+			if curMode ~= lastADSMode then
+				lastADSMode = curMode
+				updateADSOffsetEnabled()
+			end
+		end
+	end
 
 	local serverForm = addSection(panel, L.ServerGroup, false)
 	addServerCheckBox(serverForm, L.Global, sv.enable, state)

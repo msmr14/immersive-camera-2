@@ -119,7 +119,7 @@ local C = {
 	ADS_VM_HANDOFF_THRESHOLD = 0.002,
 	ADS_VM_MATCH_END = 0.90,
 	NECK_TUCK_DIST = 2.0,
-	CONT_ADS_RATE_MIN = 14,
+	CONT_ADS_RATE_MIN = 6,
 	WALL_ZNEAR_PAD = 0.35,
 	WM_MAX_LOCAL_DIST_SQR = 2500,
 	WM_MAX_FORWARD_DIST = 65,
@@ -965,7 +965,9 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	S.lastViewOffZ = viewOffZ
 	S.lastCrouching = crouching
 
-	local eyeRate = math_Clamp(CFG.smooth * 1.5, 6, 120)
+	-- Exponential mapping makes 1..20 feel visibly distinct (1 = rate 3, 10 = ~12, 20 = 60)
+	local headRate = 3.0 * math_exp((CFG.smooth - 1) * 0.1577)
+	local eyeRate = math_Clamp(headRate * 1.35, 4, 90)
 	if not S.hasEyeOff or crouchTransition then
 		S.smoothEyeOff.x = rawOffX
 		S.smoothEyeOff.y = rawOffY
@@ -982,7 +984,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	SCRATCH.eyePos.y = baseEyePos.y + S.smoothEyeOff.y
 	SCRATCH.eyePos.z = baseEyePos.z + S.smoothEyeOff.z
 
-	local angAlpha = damp(CFG.smooth, dt)
+	local angAlpha = damp(headRate, dt)
 	local scale = CFG.intensity
 	S.smoothHeadP = Lerp(angAlpha, S.smoothHeadP, headDeltaP * scale)
 	S.smoothHeadY = Lerp(angAlpha, S.smoothHeadY, headDeltaY * scale)
@@ -1307,7 +1309,7 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 		if contADS then
 			local target = math_Clamp(1 - aimProgress, 0, 1)
-			local rate = math_max(CFG.transition * 3.5, C.CONT_ADS_RATE_MIN)
+			local rate = math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN)
 			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
 			S.lastAimProgress = aimProgress
 		else
