@@ -90,16 +90,16 @@ local C = {
 	TORSO_FWD_MAX = 16,
 	DOWN_START_PITCH = 20,
 	DOWN_SPAN_PITCH = 65,
-	DOWN_EXTRA_FWD = 5.5,
+	DOWN_EXTRA_FWD = 6.5,
 	DOWN_CROUCH_FWD = 1.5,
-	DOWN_FOV_PAD_SCALE = 1.5,
+	DOWN_FOV_PAD_SCALE = 2.0,
 	UP_START_PITCH = 20,
 	UP_SPAN_PITCH = 65,
 	UP_EXTRA_FWD = 1.5,
 	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
-	NECK_Z_PAD = 2.5,
+	NECK_Z_PAD = 1.5,
 	EYE_Z_FLOOR = -1.5,
-	Z_FLOOR_CLAMP_MIN = -2.0,
+	Z_FLOOR_CLAMP_MIN = -14.0,
 	Z_FLOOR_CLAMP_MAX = 2.5,
 	MAX_CAM_DIST = 26,
 	MIN_MODEL_SCALE = 0.5,
@@ -1151,8 +1151,9 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 	local upT = smoothStep((-p - C.UP_START_PITCH) / C.UP_SPAN_PITCH)
 	local crouchBonus = ply:Crouching() and (downT * C.DOWN_CROUCH_FWD) or 0
 	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or C.NO_HEAD_HIDE_EXTRA_FWD
-	local fovTan = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF)
-	local fovPad = math_max(0, fovTan - 0.85) * C.DOWN_FOV_PAD_SCALE * downT
+	-- Match Source Hor+ vertical half-angle so the bottom frustum edge clears the collar at wide FOV
+	local tanV = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
+	local fovPad = math_max(0, tanV - 0.70) * C.DOWN_FOV_PAD_SCALE * downT
 
 	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale)
 	local extraFwd = (downT * C.DOWN_EXTRA_FWD + upT * C.UP_EXTRA_FWD + crouchBonus + noHeadHideBonus + fovPad)
