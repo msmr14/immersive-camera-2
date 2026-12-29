@@ -76,19 +76,19 @@ local C = {
 	MAX_SHAKE_DIST_SQR = 144,
 	MAX_SHAKE_ANG = 15,
 
-	EYE_OFFSET_MAX_XY = 14,
-	EYE_OFFSET_MAX_Z = 10,
+	EYE_OFFSET_MAX_XY = 18,
+	EYE_OFFSET_MAX_Z = 14,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
-	EYE_ATT_RETRY_INTERVAL = 0.5,
+	EYE_ATT_RETRY_INTERVAL = 0.25,
 
 	BONE_SANITY_DIST_SQR = 1600,
 	BASE_MIN_FWD = 2.5,
 	TORSO_FWD_PAD_UPRIGHT = 1.5,
-	TORSO_FWD_MAX = 10,
+	TORSO_FWD_MAX = 16,
 	DOWN_START_PITCH = 20,
 	DOWN_SPAN_PITCH = 65,
-	DOWN_EXTRA_FWD = 4.0,
-	DOWN_CROUCH_FWD = 1.0,
+	DOWN_EXTRA_FWD = 5.5,
+	DOWN_CROUCH_FWD = 1.5,
 	DOWN_FOV_PAD_SCALE = 1.5,
 	DOWN_EXTRA_Z = 0.0,
 	UP_START_PITCH = 20,
@@ -100,7 +100,7 @@ local C = {
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -2.0,
 	Z_FLOOR_CLAMP_MAX = 2.5,
-	MAX_CAM_DIST = 18,
+	MAX_CAM_DIST = 26,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
 
@@ -682,14 +682,36 @@ local function updateModelCache(ply, now)
 	end
 
 	if mdl == S.lastModel and boneCount == S.lastBoneCount then
-		if not S.eyeAttID and now >= S.nextAttRetry then
-			S.eyeAttID = findEyeAttachment(ply)
+		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone or not S.eyeAttID
+		if needBoneRetry and now >= S.nextAttRetry then
+			if not S.headBone and not S.isHeadHiddenThisPass then
+				ply:SetupBones()
+			end
+			if not S.headBone then
+				S.headBone = findHeadBone(ply, boneCount)
+				if S.headBone and S.headBone >= 0 then
+					S.headSubtree = {}
+					buildHeadSubtree(ply, S.headBone)
+				end
+			end
+			if not S.neckBone then
+				S.neckBone = findBoneFromCandidates(ply, boneCount, NECK_BONE_CANDIDATES)
+			end
+			if not S.spineBone then
+				S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
+			end
+			if not S.eyeAttID then
+				S.eyeAttID = findEyeAttachment(ply)
+			end
 			S.nextAttRetry = now + C.EYE_ATT_RETRY_INTERVAL
 		end
 		return S.headBone
 	end
 
 	restoreHeadPass(true)
+	if not S.isHeadHiddenThisPass then
+		ply:SetupBones()
+	end
 	S.lastModel = mdl
 	S.lastBoneCount = boneCount
 	S.headBone = findHeadBone(ply, boneCount)
