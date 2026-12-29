@@ -214,6 +214,8 @@ local S = {
 	lastAimProgress = 0,
 	hasEyeOff = false,
 	hasLastEyeYaw = false,
+	lastViewOffZ = nil,
+	lastCrouching = false,
 	smoothEyeOff = Vector(0, 0, 0),
 	smoothHeadP = 0,
 	smoothHeadY = 0,
@@ -532,6 +534,8 @@ local function resetDynamicState(angles, health)
 	S.inADSHandoff = false
 	S.lastAimProgress = 0
 	S.hasEyeOff = false
+	S.lastViewOffZ = nil
+	S.lastCrouching = false
 	S.smoothEyeOff:Zero()
 	S.smoothHeadP = 0
 	S.smoothHeadY = 0
@@ -890,8 +894,16 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	S.headRollBase = Lerp(damp(C.ROLL_HIGHPASS_RATE, dt), S.headRollBase, headDeltaR)
 	local hpHeadRoll = headDeltaR - S.headRollBase
 
-	local eyeRate = math_Clamp(CFG.smooth * 1.15, 6, 30)
-	if not S.hasEyeOff then
+	local viewOffZ = baseEyePos.z - ply:GetPos().z
+	local crouching = ply:Crouching()
+	local crouchTransition = S.lastViewOffZ == nil
+		or crouching ~= S.lastCrouching
+		or math_abs(viewOffZ - S.lastViewOffZ) > 0.05
+	S.lastViewOffZ = viewOffZ
+	S.lastCrouching = crouching
+
+	local eyeRate = math_Clamp(CFG.smooth * 1.5, 6, 120)
+	if not S.hasEyeOff or crouchTransition then
 		S.smoothEyeOff.x = rawOffX
 		S.smoothEyeOff.y = rawOffY
 		S.smoothEyeOff.z = rawOffZ
@@ -1272,6 +1284,11 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	if not S.hasLastEyeYaw then
 		S.lastEyeYaw = baseEyeAng.y
 		S.hasLastEyeYaw = true
+	end
+
+	-- Sync player bone matrices to the current frame so crouch/stand eye and torso offsets never lag 1 frame
+	if isNewSimFrame and not S.isHeadHiddenThisPass and S.headBone then
+		ply:SetupBones()
 	end
 
 	computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
