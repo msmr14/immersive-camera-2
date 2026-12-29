@@ -35,6 +35,8 @@ local math_sqrt = math.sqrt
 local math_random = math.random
 local math_pi = math.pi
 local math_AngleDifference = math.AngleDifference
+local WorldToLocal = WorldToLocal
+local LocalToWorld = LocalToWorld
 local ScrW = ScrW
 local ScrH = ScrH
 
@@ -80,6 +82,10 @@ local C = {
 
 	EYE_OFFSET_MAX_XY = 18,
 	EYE_OFFSET_MAX_Z = 20,
+	EYE_FWD_MAX_COMBAT = 2.5,
+	EYE_RGT_MAX_COMBAT = 2.5,
+	EYE_Z_UP_MAX_COMBAT = 2.0,
+	EYE_Z_DOWN_MAX_COMBAT = 1.5,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
 	MAX_BONE_RETRIES = 4,
@@ -109,14 +115,18 @@ local C = {
 	REALISM_FADE_SPAN_DEG = 22,
 	REALISM_PITCH_FADE_START = 45,
 	REALISM_PITCH_FADE_SPAN = 30,
-	REALISM_MAX_PITCH = 3.5,
-	REALISM_MAX_YAW = 3.5,
-	REALISM_MAX_ROLL = 4.0,
+	REALISM_MAX_PITCH = 3.0,
+	REALISM_MAX_YAW = 3.0,
+	REALISM_MAX_ROLL = 3.5,
 	ROLL_HIGHPASS_RATE = 2.0,
-	MAX_PROC_PITCH = 6.0,
-	MAX_PROC_ROLL = 6.0,
+	MAX_PROC_PITCH = 4.5,
+	MAX_PROC_ROLL = 5.0,
+	MAX_FLINCH_PITCH = 5.0,
+	MAX_FLINCH_YAW = 3.5,
+	MAX_FLINCH_ROLL = 6.0,
 
 	ADS_VM_HANDOFF_THRESHOLD = 0.002,
+	ADS_BINARY_RATE = 5.0,
 	NECK_TUCK_LERP = 0.35,
 	NECK_TUCK_FALLBACK_Z = 4.0,
 	CONT_ADS_RATE_MIN = 4,
@@ -297,7 +307,12 @@ local S = {
 	hideVM = false,
 	inWeaponCalcView = false,
 	inADSHandoff = false,
+	inADSSettled = false,
+	adsBlend = 0,
 	adsOffsetWeight = 0,
+	camSyncFrame = -10,
+	camOrigin = Vector(0, 0, 0),
+	camAngles = Angle(0, 0, 0),
 	hasEyeOff = false,
 	hasLastEyeYaw = false,
 	lastViewOffZ = nil,
@@ -673,7 +688,10 @@ local function resetDynamicState(angles, health)
 	S.drawBody = false
 	S.hideVM = false
 	S.inADSHandoff = false
+	S.inADSSettled = false
+	S.adsBlend = 0
 	S.adsOffsetWeight = 0
+	S.camSyncFrame = -10
 	S.hasEyeOff = false
 	S.lastViewOffZ = nil
 	S.lastCrouching = false
@@ -1044,9 +1062,10 @@ local function getSafeBonePos(ply, boneId, baseEyePos)
 	return pos
 end
 
-local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
+local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
 	local rawOffX, rawOffY, rawOffZ = 0, 0, 0
 	local headDeltaP, headDeltaY, headDeltaR = 0, 0, 0
+	local mdlScale = math_Clamp(ply:GetModelScale() or 1, C.MIN_MODEL_SCALE, C.MAX_MODEL_SCALE)
 
 	local att = S.eyeAttID and ply:GetAttachment(S.eyeAttID)
 	local hasValidAtt = att
@@ -1055,9 +1074,9 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 		and att.Pos:DistToSqr(baseEyePos) < C.EYE_OFFSET_MAX_DIST_SQR
 
 	if hasValidAtt then
-		rawOffX = math_Clamp(att.Pos.x - baseEyePos.x, -C.EYE_OFFSET_MAX_XY, C.EYE_OFFSET_MAX_XY)
-		rawOffY = math_Clamp(att.Pos.y - baseEyePos.y, -C.EYE_OFFSET_MAX_XY, C.EYE_OFFSET_MAX_XY)
-		rawOffZ = math_Clamp(att.Pos.z - baseEyePos.z, -C.EYE_OFFSET_MAX_Z, C.EYE_OFFSET_MAX_Z)
+		rawOffX = att.Pos.x - baseEyePos.x
+		rawOffY = att.Pos.y - baseEyePos.y
+		rawOffZ = att.Pos.z - baseEyePos.z
 
 		if CFG.realism and isFiniteAngle(att.Ang) then
 			local dp = math_AngleDifference(att.Ang.p, baseEyeAng.p)
@@ -1074,19 +1093,41 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 			)
 			local fade = divFade * pitchFade
 			if fade > 0 then
-				headDeltaP = math_Clamp(dp, -C.REALISM_MAX_PITCH, C.REALISM_MAX_PITCH) * fade
-				headDeltaY = math_Clamp(dy, -C.REALISM_MAX_YAW, C.REALISM_MAX_YAW) * fade
-				headDeltaR = math_Clamp(dr, -C.REALISM_MAX_ROLL, C.REALISM_MAX_ROLL) * fade
+				-- Clamp AFTER intensity scaling so intensity = 2.0 cannot double bias off the crosshair
+				local scale = CFG.intensity
+				headDeltaP = math_Clamp(dp * scale, -C.REALISM_MAX_PITCH, C.REALISM_MAX_PITCH) * fade
+				headDeltaY = math_Clamp(dy * scale, -C.REALISM_MAX_YAW, C.REALISM_MAX_YAW) * fade
+				headDeltaR = math_Clamp(dr * scale, -C.REALISM_MAX_ROLL, C.REALISM_MAX_ROLL) * fade
 			end
 		end
 	else
 		local headPos = getSafeBonePos(ply, S.headBone, baseEyePos)
 		if headPos then
-			rawOffX = math_Clamp(headPos.x - baseEyePos.x, -C.EYE_OFFSET_MAX_XY, C.EYE_OFFSET_MAX_XY)
-			rawOffY = math_Clamp(headPos.y - baseEyePos.y, -C.EYE_OFFSET_MAX_XY, C.EYE_OFFSET_MAX_XY)
-			rawOffZ = math_Clamp(headPos.z - baseEyePos.z, -C.EYE_OFFSET_MAX_Z, C.EYE_OFFSET_MAX_Z)
+			rawOffX = headPos.x - baseEyePos.x
+			rawOffY = headPos.y - baseEyePos.y
+			rawOffZ = headPos.z - baseEyePos.z
 		end
 	end
+
+	-- Pitch-gate offset in yaw basis: keep forward combat tight around EyePos(), bloom out when looking down
+	SCRATCH.yawAng.p = 0
+	SCRATCH.yawAng.y = baseEyeAng.y
+	SCRATCH.yawAng.r = 0
+	local yawFwd = SCRATCH.yawAng:Forward()
+	local yawRgt = SCRATCH.yawAng:Right()
+
+	local rawFwd = rawOffX * yawFwd.x + rawOffY * yawFwd.y
+	local rawRgt = rawOffX * yawRgt.x + rawOffY * yawRgt.y
+	local maxFwd = Lerp(bodyViewW, C.EYE_FWD_MAX_COMBAT, C.EYE_OFFSET_MAX_XY) * mdlScale
+	local maxRgt = Lerp(bodyViewW, C.EYE_RGT_MAX_COMBAT, C.EYE_OFFSET_MAX_XY) * mdlScale
+	local maxZUp = Lerp(bodyViewW, C.EYE_Z_UP_MAX_COMBAT, C.EYE_OFFSET_MAX_Z) * mdlScale
+	local maxZDn = Lerp(bodyViewW, C.EYE_Z_DOWN_MAX_COMBAT, C.EYE_OFFSET_MAX_Z) * mdlScale
+	rawFwd = math_Clamp(rawFwd, -maxFwd, maxFwd)
+	rawRgt = math_Clamp(rawRgt, -maxRgt, maxRgt)
+	rawOffZ = math_Clamp(rawOffZ, -maxZDn, maxZUp)
+
+	local clampedX = yawFwd.x * rawFwd + yawRgt.x * rawRgt
+	local clampedY = yawFwd.y * rawFwd + yawRgt.y * rawRgt
 
 	-- High-pass filter head roll so sustained two-handed rifle cant decays to level horizon
 	S.headRollBase = Lerp(damp(C.ROLL_HIGHPASS_RATE, dt), S.headRollBase, headDeltaR)
@@ -1104,14 +1145,14 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local headRate = 3.0 * math_exp((CFG.smooth - 1) * 0.1577)
 	local eyeRate = math_Clamp(headRate * 1.1, 4, 30)
 	if not S.hasEyeOff or crouchTransition then
-		S.smoothEyeOff.x = rawOffX
-		S.smoothEyeOff.y = rawOffY
+		S.smoothEyeOff.x = clampedX
+		S.smoothEyeOff.y = clampedY
 		S.smoothEyeOff.z = rawOffZ
 		S.hasEyeOff = true
 	else
 		local posAlpha = damp(eyeRate, dt)
-		S.smoothEyeOff.x = Lerp(posAlpha, S.smoothEyeOff.x, rawOffX)
-		S.smoothEyeOff.y = Lerp(posAlpha, S.smoothEyeOff.y, rawOffY)
+		S.smoothEyeOff.x = Lerp(posAlpha, S.smoothEyeOff.x, clampedX)
+		S.smoothEyeOff.y = Lerp(posAlpha, S.smoothEyeOff.y, clampedY)
 		S.smoothEyeOff.z = Lerp(posAlpha, S.smoothEyeOff.z, rawOffZ)
 	end
 
@@ -1120,10 +1161,9 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	SCRATCH.eyePos.z = baseEyePos.z + S.smoothEyeOff.z
 
 	local angAlpha = damp(headRate, dt)
-	local scale = CFG.intensity
-	S.smoothHeadP = Lerp(angAlpha, S.smoothHeadP, headDeltaP * scale)
-	S.smoothHeadY = Lerp(angAlpha, S.smoothHeadY, headDeltaY * scale)
-	S.smoothHeadR = Lerp(angAlpha, S.smoothHeadR, hpHeadRoll * scale)
+	S.smoothHeadP = Lerp(angAlpha, S.smoothHeadP, headDeltaP)
+	S.smoothHeadY = Lerp(angAlpha, S.smoothHeadY, headDeltaY)
+	S.smoothHeadR = Lerp(angAlpha, S.smoothHeadR, hpHeadRoll)
 
 	SCRATCH.targetAng.p = baseEyeAng.p + S.smoothHeadP
 	SCRATCH.targetAng.y = baseEyeAng.y + S.smoothHeadY
@@ -1159,12 +1199,13 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 	local downT = smoothStep((p - C.DOWN_START_PITCH) / C.DOWN_SPAN_PITCH)
 	local upT = smoothStep((-p - C.UP_START_PITCH) / C.UP_SPAN_PITCH)
 	local crouchBonus = ply:Crouching() and (downT * C.DOWN_CROUCH_FWD) or 0
-	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or C.NO_HEAD_HIDE_EXTRA_FWD
+	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or (C.NO_HEAD_HIDE_EXTRA_FWD * downT)
 	-- Match Source Hor+ vertical half-angle so the bottom frustum edge clears the collar at wide FOV
 	local tanV = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
 	local fovPad = math_max(0, tanV - 0.70) * C.DOWN_FOV_PAD_SCALE * downT
 
-	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale)
+	-- Only shove camera forward past torso/collar when actually looking down toward body
+	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale) * downT
 	local extraFwd = (downT * C.DOWN_EXTRA_FWD + upT * C.UP_EXTRA_FWD + crouchBonus + noHeadHideBonus + fovPad)
 		* mdlScale
 	local minFwd = uprightBase + extraFwd
@@ -1204,8 +1245,8 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 		camZ = SCRATCH.eyePos.z + SCRATCH.shakePos.z + oz + dynZ
 	end
 
-	-- Relax body-clearance floor during custom ADS offset so negative/low sight offsets work
-	local floorWeight = 1 - adsLerp
+	-- Relax body-clearance floor during custom ADS offset or when looking forward
+	local floorWeight = (1 - adsLerp) * downT
 	if floorWeight > 0.001 then
 		local effMinFwd = minFwd * floorWeight
 		local curFwd = (camX - baseEyePos.x) * yawFwd.x + (camY - baseEyePos.y) * yawFwd.y
@@ -1504,6 +1545,9 @@ local function hardStopCamera(angles, health)
 	S.drawBody = false
 	S.hideVM = false
 	S.inADSHandoff = false
+	S.inADSSettled = false
+	S.adsBlend = 0
+	S.camSyncFrame = -10
 	restoreHeadPass(true)
 	stopAllSounds()
 	resetDynamicState(angles, health)
@@ -1533,27 +1577,29 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	end
 
 	local adsWantsVM = CFG.ads_mode == 0 and SV_CVARS.ads.cvar:GetBool()
-	local inADSHandoff = adsWantsVM
-		and (isAiming or (aimProgress ~= nil and aimProgress > C.ADS_VM_HANDOFF_THRESHOLD))
-	if inADSHandoff then
-		-- Yield camera completely to native 1st-person viewmodel so CalcView never flies through the gun
-		-- (ARC9/SWEP viewmodels anchor to ply:EyePos(), up to 26u behind the full-body camera origin)
-		S.camWeight = 0
-		S.drawBody = false
-		S.hideVM = false
-		S.inADSHandoff = true
-		S.hasEyeOff = false
-		S.lastCalcFrame = curFrame
-		restoreHeadPass(true)
-		return
+	local rawAdsT = 0
+	if adsWantsVM then
+		if aimProgress ~= nil then
+			rawAdsT = aimProgress
+		else
+			rawAdsT = isAiming and 1 or 0
+		end
 	end
 
 	if isNewSimFrame then
 		S.lastSimFrame = curFrame
 
 		local target = canImmerse and 1 or 0
-		local rate = isAiming and math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN) or CFG.transition
-		S.camWeight = math_Approach(S.camWeight, target, dt * rate)
+		if adsWantsVM and (isAiming or rawAdsT > C.ADS_VM_HANDOFF_THRESHOLD) then
+			target = 1
+		end
+		S.camWeight = math_Approach(S.camWeight, target, dt * CFG.transition)
+
+		if adsWantsVM and aimProgress ~= nil then
+			S.adsBlend = rawAdsT
+		else
+			S.adsBlend = math_Approach(S.adsBlend, rawAdsT, dt * math_max(CFG.transition * 2.5, C.ADS_BINARY_RATE))
+		end
 
 		if CFG.ads_mode == 2 and isAiming then
 			if aimProgress ~= nil then
@@ -1573,6 +1619,22 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		return
 	end
 
+	local inADSHandoff = adsWantsVM and S.adsBlend > C.ADS_VM_HANDOFF_THRESHOLD
+	if adsWantsVM and S.adsBlend >= 0.999 then
+		-- Fully settled in native ADS: zero discontinuity yield to ARC9/weapon CalcView
+		S.drawBody = false
+		S.hideVM = false
+		S.inADSHandoff = true
+		S.inADSSettled = true
+		S.camSyncFrame = -10
+		S.lastCalcFrame = curFrame
+		restoreHeadPass(true)
+		stopAllSounds()
+		return
+	end
+	S.inADSSettled = false
+	S.inADSHandoff = inADSHandoff
+
 	S.lastCalcFrame = curFrame
 	if wasStale then
 		S.hasLastEyeYaw = false
@@ -1582,7 +1644,6 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 	local activeWep = ply:GetActiveWeapon()
 	local vmanipActive = isVManipActive()
-	S.inADSHandoff = false
 
 	-- Only decay stale ARC9 scope magnification when truly out of ADS (never fight ads_mode 1/2 scopes)
 	local trulyOutOfADS = not isAiming and (aimProgress == nil or aimProgress <= C.ADS_VM_HANDOFF_THRESHOLD)
@@ -1623,7 +1684,15 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		ply:SetupBones()
 	end
 
-	computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
+	local blend = smoothStep(S.camWeight)
+	local adsT = adsWantsVM and smoothStep(S.adsBlend) or 0
+	local optW = blend * (1 - adsT)
+	local bodyViewW = math_max(
+		smoothStep((baseEyeAng.p - C.DOWN_START_PITCH) / C.DOWN_SPAN_PITCH),
+		smoothStep((-baseEyeAng.p - C.UP_START_PITCH) / C.UP_SPAN_PITCH) * 0.25
+	) * (1 - adsT)
+
+	computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
 
 	local noclip = ply:GetMoveType() == MOVETYPE_NOCLIP
 	local intensity = CFG.intensity
@@ -1666,19 +1735,17 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local adsLerp = smoothStep(S.adsOffsetWeight)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
-	-- ARC9 SightAmount is linear, so smoothStep gives a matching S-curve with zero start/end jerk
-	local blend = smoothStep(S.camWeight)
-	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
+	local effFovScale = Lerp(optW, 1.0, CFG.fov_scale)
 	applyBodyExclusion(
 		ply, baseEyePos, baseEyeAng, baseFov * effFovScale,
 		CFG.offset_x, CFG.offset_y, CFG.offset_z, dynZ, adsLerp
 	)
-	local hitPos = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
+	local hitPos = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, optW)
 
-	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
+	lerpVectorInPlace(VIEW_DATA.origin, optW, baseOrigin, hitPos)
 	if not isFiniteVector(VIEW_DATA.origin) then
 		VIEW_DATA.origin:Set(baseEyePos)
-	elseif not noclip and blend > 0 and blend < 1 then
+	elseif not noclip and optW > 0 and optW < 1 then
 		-- Prevent weapon CalcView shake/recoil in baseOrigin from poking through oblique walls mid-blend
 		SCRATCH.camPos:Set(VIEW_DATA.origin)
 		local finalHit = clampCameraToWorld(ply, activeWep, baseEyePos, false, 1)
@@ -1693,31 +1760,38 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	SCRATCH.desiredAng.p = SCRATCH.targetAng.p + punchAng.p + shakeAngP
 	SCRATCH.desiredAng.y = SCRATCH.targetAng.y + punchAng.y + shakeAngY
 	SCRATCH.desiredAng.r = SCRATCH.targetAng.r + punchAng.r + shakeAngR
-	lerpAngleInPlace(VIEW_DATA.angles, blend, baseAngles, SCRATCH.desiredAng)
+	lerpAngleInPlace(VIEW_DATA.angles, optW, baseAngles, SCRATCH.desiredAng)
 
 	local flinchAmt = S.flinchIntensity * intensity
+	local flinchP = math_Clamp(S.flinchPitch * flinchAmt, -C.MAX_FLINCH_PITCH, C.MAX_FLINCH_PITCH)
+	local flinchY = math_Clamp(S.flinchYaw * flinchAmt, -C.MAX_FLINCH_YAW, C.MAX_FLINCH_YAW)
+	local flinchR = math_Clamp(S.flinchRoll * flinchAmt, -C.MAX_FLINCH_ROLL, C.MAX_FLINCH_ROLL)
 	local procPitch = math_Clamp(
 		breathPitch + S.currentGforcePitch + S.saccadePitch,
 		-C.MAX_PROC_PITCH, C.MAX_PROC_PITCH
 	)
 	local procRoll = math_Clamp(totalLeanRoll + breathRoll, -C.MAX_PROC_ROLL, C.MAX_PROC_ROLL)
-	VIEW_DATA.angles.p = VIEW_DATA.angles.p + (procPitch + S.flinchPitch * flinchAmt) * blend
-	VIEW_DATA.angles.y = VIEW_DATA.angles.y + (bobYaw + S.flinchYaw * flinchAmt + S.saccadeYaw) * blend
-	VIEW_DATA.angles.r = VIEW_DATA.angles.r + (procRoll + S.flinchRoll * flinchAmt) * blend
+	VIEW_DATA.angles.p = VIEW_DATA.angles.p + (procPitch + flinchP) * optW
+	VIEW_DATA.angles.y = VIEW_DATA.angles.y + (bobYaw + flinchY + S.saccadeYaw) * optW
+	VIEW_DATA.angles.r = VIEW_DATA.angles.r + (procRoll + flinchR) * optW
 	VIEW_DATA.angles:Normalize()
 	VIEW_DATA.angles.p = math_Clamp(VIEW_DATA.angles.p, -89, 89)
 	if not isFiniteAngle(VIEW_DATA.angles) then
 		VIEW_DATA.angles:Set(baseEyeAng)
 	end
 
-	local rawFov = (baseFov + (S.currentSpeedFOV + heartPulseFOV) * blend) * effFovScale
+	local rawFov = (baseFov + (S.currentSpeedFOV + heartPulseFOV) * optW) * effFovScale
 	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 1, 130) or baseFov
-	local targetZNear = math_Clamp(Lerp(blend, 3.0, CFG.znear), C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
+	local targetZNear = math_Clamp(Lerp(optW, 3.0, CFG.znear), C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
 	if not noclip then
 		targetZNear = clampZNearToWorld(ply, activeWep, VIEW_DATA.origin, VIEW_DATA.angles, VIEW_DATA.fov, targetZNear)
 	end
 	VIEW_DATA.znear = isFiniteNumber(targetZNear) and targetZNear or 2.0
 	VIEW_DATA.drawviewer = S.drawBody
+
+	S.camOrigin:Set(VIEW_DATA.origin)
+	S.camAngles:Set(VIEW_DATA.angles)
+	S.camSyncFrame = curFrame
 
 	if IsValid(activeWep) and activeWep.ARC9 and trulyOutOfADS then
 		activeWep.FOV = VIEW_DATA.fov
@@ -1803,6 +1877,22 @@ hook.Add("PostRender", "IC2_HideHeadSafetyFrame", function()
 	if S.isHeadHiddenThisPass then
 		restoreHeadPass(true)
 	end
+end)
+
+-- Lock 1st-person viewmodels in-place to IC2's rendered camera (returns nil so SWEP/ARC9/leaning_roll all run)
+hook.Add("CalcViewModelView", "IC2_LockVMToCamera", function(_, vm, oldPos, oldAng, pos, ang)
+	if not IsValid(vm) or vm:GetOwner() ~= LocalPlayer() then return end
+	if S.hideVM or S.inADSSettled or S.camSyncFrame ~= FrameNumber() then return end
+	if render_GetRenderTarget() ~= nil then return end
+	if ARC9 and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw) then return end
+	if not isFiniteVector(S.camOrigin) or not isFiniteAngle(S.camAngles) then return end
+
+	local bobPos, bobAng = WorldToLocal(pos, ang, oldPos, oldAng)
+	local newPos, newAng = LocalToWorld(bobPos, bobAng, S.camOrigin, S.camAngles)
+	oldPos:Set(S.camOrigin)
+	oldAng:Set(S.camAngles)
+	pos:Set(newPos)
+	ang:Set(newAng)
 end)
 
 hook.Add("PreDrawViewModel", "IC2_HideViewModel", function(vm, ply, wep)
