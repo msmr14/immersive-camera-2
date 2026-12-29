@@ -258,10 +258,14 @@ local S = {
 
 	isHeadHiddenThisPass = false,
 	hiddenHeadPly = nil,
+	hiddenHeadBone = nil,
 	hiddenHeadModel = "",
+	savedHeadScale = Vector(1, 1, 1),
 	savedHeadCount = 0,
 	savedHeadBones = {},
 	savedHeadMats = {},
+	boneCallbackEnt = nil,
+	boneCallbackID = nil,
 
 	lastEyeYaw = 0,
 	currentTurnRoll = 0,
@@ -461,6 +465,10 @@ local function restoreHeadPass(invalidateCache)
 	local ply = S.hiddenHeadPly
 	if IsValid(ply) and ply:GetModel() == S.hiddenHeadModel then
 		local boneCount = ply:GetBoneCount()
+		local hBone = S.hiddenHeadBone
+		if hBone and hBone >= 0 and hBone < boneCount then
+			ply:ManipulateBoneScale(hBone, S.savedHeadScale)
+		end
 		for i = 1, S.savedHeadCount do
 			local bone = S.savedHeadBones[i]
 			local mat = S.savedHeadMats[i]
@@ -475,17 +483,8 @@ local function restoreHeadPass(invalidateCache)
 
 	S.savedHeadCount = 0
 	S.hiddenHeadPly = nil
+	S.hiddenHeadBone = nil
 	S.hiddenHeadModel = ""
-end
-
-local function isBoneAlreadySaved(bone)
-	for i = 1, S.savedHeadCount do
-		if S.savedHeadBones[i] == bone then
-			return true
-		end
-	end
-
-	return false
 end
 
 local function collapseHeadSubtree(ply, saveMatrices)
@@ -508,7 +507,7 @@ local function collapseHeadSubtree(ply, saveMatrices)
 		if bone and bone >= 0 and bone < boneCount then
 			local mat = i == 1 and headMat or ply:GetBoneMatrix(bone)
 			if mat then
-				if saveMatrices or not isBoneAlreadySaved(bone) then
+				if saveMatrices then
 					savedCount = savedCount + 1
 					local slot = S.savedHeadMats[savedCount]
 					if not slot then
@@ -528,7 +527,31 @@ local function collapseHeadSubtree(ply, saveMatrices)
 		end
 	end
 
-	S.savedHeadCount = savedCount
+	if saveMatrices then
+		S.savedHeadCount = savedCount
+	end
+end
+
+local function detachBoneCallback()
+	if IsValid(S.boneCallbackEnt) and S.boneCallbackID then
+		S.boneCallbackEnt:RemoveCallback("BuildBonePositions", S.boneCallbackID)
+	end
+	S.boneCallbackEnt = nil
+	S.boneCallbackID = nil
+end
+
+local function ensureBoneCallback(ply)
+	if S.boneCallbackEnt == ply and S.boneCallbackID then return end
+	detachBoneCallback()
+	if not IsValid(ply) then return end
+
+	S.boneCallbackEnt = ply
+	S.boneCallbackID = ply:AddCallback("BuildBonePositions", function(ent, numbones)
+		if not S.isHeadHiddenThisPass or ent ~= S.hiddenHeadPly then return end
+		if not numbones or numbones ~= S.lastBoneCount then return end
+		if ent:GetModel() ~= S.hiddenHeadModel then return end
+		collapseHeadSubtree(ent, false)
+	end)
 end
 
 local function resetWeaponPoseCache()
@@ -682,6 +705,7 @@ local function buildHeadSubtree(ply, headBone)
 end
 
 local function updateModelCache(ply, now)
+	ensureBoneCallback(ply)
 	local mdl = ply:GetModel()
 	local boneCount = ply:GetBoneCount()
 	if not mdl or mdl == "" or mdl == "models/error.mdl" or boneCount <= 0 then
@@ -1442,10 +1466,17 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	if ply:GetModel() ~= S.lastModel or ply:GetBoneCount() ~= S.lastBoneCount then return end
 	if S.headBone >= S.lastBoneCount then return end
 
+	ensureBoneCallback(ply)
+	S.savedHeadScale:Set(ply:GetManipulateBoneScale(S.headBone))
 	S.isHeadHiddenThisPass = true
 	S.hiddenHeadPly = ply
+	S.hiddenHeadBone = S.headBone
 	S.hiddenHeadModel = S.lastModel
+
+	-- Save original unscaled matrices first, then combine ManipulateBoneScale + BuildBonePositions
+	-- + immediate SetBoneMatrix so the head stays hidden on both cached and SetupBones paths.
 	collapseHeadSubtree(ply, true)
+	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
 end)
 
 hook.Add("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK", function(_, ply)
@@ -1633,10 +1664,12 @@ end)
 
 hook.Add("ShutDown", "IC2_ShutDown", function()
 	restoreHeadPass(true)
+	detachBoneCallback()
 	stopAllSounds()
 end)
 
 hook.Add("OnReloaded", "IC2_OnReloaded", function()
 	restoreHeadPass(true)
+	detachBoneCallback()
 	stopAllSounds()
 end)
