@@ -1532,22 +1532,28 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		return
 	end
 
-	local contADS = aimProgress ~= nil
-		and (isAiming or aimProgress > 0.001)
-		and CFG.ads_mode == 0
-		and SV_CVARS.ads.cvar:GetBool()
+	local adsWantsVM = CFG.ads_mode == 0 and SV_CVARS.ads.cvar:GetBool()
+	local inADSHandoff = adsWantsVM
+		and (isAiming or (aimProgress ~= nil and aimProgress > C.ADS_VM_HANDOFF_THRESHOLD))
+	if inADSHandoff then
+		-- Yield camera completely to native 1st-person viewmodel so CalcView never flies through the gun
+		-- (ARC9/SWEP viewmodels anchor to ply:EyePos(), up to 26u behind the full-body camera origin)
+		S.camWeight = 0
+		S.drawBody = false
+		S.hideVM = false
+		S.inADSHandoff = true
+		S.hasEyeOff = false
+		S.lastCalcFrame = curFrame
+		restoreHeadPass(true)
+		return
+	end
+
 	if isNewSimFrame then
 		S.lastSimFrame = curFrame
 
-		if contADS then
-			local target = math_Clamp(1 - aimProgress, 0, 1)
-			local rate = math_max(CFG.transition * 3.0, C.CONT_ADS_RATE_MIN)
-			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
-		else
-			local target = canImmerse and 1 or 0
-			local rate = isAiming and math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN) or CFG.transition
-			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
-		end
+		local target = canImmerse and 1 or 0
+		local rate = isAiming and math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN) or CFG.transition
+		S.camWeight = math_Approach(S.camWeight, target, dt * rate)
 
 		if CFG.ads_mode == 2 and isAiming then
 			if aimProgress ~= nil then
@@ -1576,10 +1582,7 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 	local activeWep = ply:GetActiveWeapon()
 	local vmanipActive = isVManipActive()
-	local adsWantsVM = CFG.ads_mode == 0 and SV_CVARS.ads.cvar:GetBool()
-	local inADSHandoff = adsWantsVM
-		and (isAiming or (aimProgress ~= nil and aimProgress > C.ADS_VM_HANDOFF_THRESHOLD))
-	S.inADSHandoff = inADSHandoff
+	S.inADSHandoff = false
 
 	-- Only decay stale ARC9 scope magnification when truly out of ADS (never fight ads_mode 1/2 scopes)
 	local trulyOutOfADS = not isAiming and (aimProgress == nil or aimProgress <= C.ADS_VM_HANDOFF_THRESHOLD)
