@@ -44,6 +44,7 @@ local string_lower = string.lower
 local util_TraceHull = util.TraceHull
 local util_TraceLine = util.TraceLine
 local render_GetRenderTarget = render.GetRenderTarget
+local render_MaterialOverrideByIndex = render.MaterialOverrideByIndex
 
 local C = {
 	STUDIO_SHADOW_FLAG = STUDIO_SHADOWDEPTHTEXTURE or 1073741824,
@@ -140,6 +141,12 @@ end
 -- Non-zero scale >= 0.01 preserves invertible normal matrices (det = 1e-6) for AO/GI/SSR shaders
 local VEC_HIDE = Vector(0.01, 0.01, 0.01)
 local VEC_ONE = Vector(1, 1, 1)
+local MAT_HEAD_INVIS = CreateMaterial("IC2_HeadInvis", "UnlitGeneric", {
+	["$alpha"] = 0,
+	["$translucent"] = 1,
+	["$no_draw"] = 1,
+	["$writez"] = 0,
+})
 local HULL_SIZE = 4.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
@@ -206,6 +213,74 @@ local LIMB_PROTECT_WORDS = {
 	"forearm",
 }
 
+local HEAD_MAT_INCLUDE = {
+	"facemap",
+	"cylmap",
+	"face",
+	"head",
+	"neck",
+	"eyeball",
+	"eyelash",
+	"eyebrow",
+	"mouth",
+	"teeth",
+	"tongue",
+	"hair",
+	"scalp",
+	"beard",
+	"mustache",
+	"glasses",
+	"glass2",
+	"cornea",
+	"pupil",
+	"iris",
+	"skull",
+	"goggle",
+}
+
+local HEAD_MAT_EXCLUDE = {
+	"body",
+	"torso",
+	"chest",
+	"sheet",
+	"suit",
+	"coat",
+	"jacket",
+	"shirt",
+	"vest",
+	"armor",
+	"armour",
+	"arm",
+	"hand",
+	"glove",
+	"finger",
+	"wrist",
+	"shoulder",
+	"sleeve",
+	"leg",
+	"thigh",
+	"calf",
+	"pant",
+	"trouser",
+	"boot",
+	"shoe",
+	"foot",
+	"uniform",
+	"pelvis",
+	"back",
+	"belt",
+	"holster",
+	"pouch",
+	"pack",
+	"bag",
+	"gear",
+	"strap",
+	"cloth",
+	"outfit",
+	"weapon",
+	"gun",
+}
+
 local EYE_ATT_CANDIDATES = {
 	"eyes",
 	"eyes_attachment",
@@ -239,14 +314,19 @@ local S = {
 	neckBone = nil,
 	spineBone = nil,
 	headSubtree = {},
+	headHideMats = {},
+	hasFaceMaterial = false,
+	matOverrideActive = false,
 	eyeAttID = nil,
 	mdlScale = 1.0,
 
 	isHeadHiddenThisPass = false,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
+	hiddenNeckBone = nil,
 	hiddenHeadModel = "",
 	savedHeadScale = Vector(1, 1, 1),
+	savedNeckScale = Vector(1, 1, 1),
 	boneCallbackEnt = nil,
 	boneCallbackID = nil,
 
@@ -458,26 +538,40 @@ local function updateLoopSound(audio, ply, soundPath, now, targetVol, pitch)
 	audio.lastSentPitch = pitch
 end
 
+local function clearHeadMatOverrides()
+	if not S.matOverrideActive then return end
+	S.matOverrideActive = false
+	local list = S.headHideMats
+	for i = 1, #list do
+		render_MaterialOverrideByIndex(list[i], nil)
+	end
+end
+
 local function restoreHeadPass(invalidateCache)
+	clearHeadMatOverrides()
 	if not S.isHeadHiddenThisPass then return end
 	S.isHeadHiddenThisPass = false
 
 	local ply = S.hiddenHeadPly
 	local hBone = S.hiddenHeadBone
+	local nBone = S.hiddenNeckBone
 	if IsValid(ply) then
 		local boneCount = ply:GetBoneCount()
+		local sameModel = ply:GetModel() == S.hiddenHeadModel
 		if hBone and hBone >= 0 and hBone < boneCount then
-			-- Restore VEC_ONE if model changed so the new model never keeps a shrunken bone index
-			local restoreVec = ply:GetModel() == S.hiddenHeadModel and S.savedHeadScale or VEC_ONE
-			ply:ManipulateBoneScale(hBone, restoreVec)
+			ply:ManipulateBoneScale(hBone, sameModel and S.savedHeadScale or VEC_ONE)
 		end
-		if invalidateCache and ply:GetModel() == S.hiddenHeadModel then
+		if nBone and nBone >= 0 and nBone < boneCount then
+			ply:ManipulateBoneScale(nBone, sameModel and S.savedNeckScale or VEC_ONE)
+		end
+		if invalidateCache and sameModel then
 			ply:InvalidateBoneCache()
 		end
 	end
 
 	S.hiddenHeadPly = nil
 	S.hiddenHeadBone = nil
+	S.hiddenNeckBone = nil
 	S.hiddenHeadModel = ""
 end
 
@@ -493,20 +587,30 @@ local function collapseHeadSubtree(ply)
 	local headMat = ply:GetBoneMatrix(headBone)
 	if not headMat then return end
 
-	-- Leave Neck1 unscaled so shirt collars stay intact; tuck collapsed Head1 down inside the chest
+	-- With dedicated face/neck materials hidden via MAT_HEAD_INVIS, keep Neck1 intact for a round collar.
+	-- Single-atlas fallback collapses Head1 + Neck1 straight down to Spine4 so no brown neck funnel shows.
 	local tuckPos = headMat:GetTranslation()
 	local neckMat = S.neckBone and S.neckBone >= 0 and S.neckBone < boneCount and ply:GetBoneMatrix(S.neckBone)
 	local spineMat = S.spineBone and S.spineBone >= 0 and S.spineBone < boneCount and ply:GetBoneMatrix(S.spineBone)
-	if neckMat and spineMat then
-		local nPos = neckMat:GetTranslation()
-		local sPos = spineMat:GetTranslation()
-		tuckPos.x = nPos.x + (sPos.x - nPos.x) * C.NECK_TUCK_LERP
-		tuckPos.y = nPos.y + (sPos.y - nPos.y) * C.NECK_TUCK_LERP
-		tuckPos.z = nPos.z + (sPos.z - nPos.z) * C.NECK_TUCK_LERP
-	elseif neckMat then
-		tuckPos = neckMat:GetTranslation()
+	if S.hasFaceMaterial then
+		if neckMat and spineMat then
+			local nPos = neckMat:GetTranslation()
+			local sPos = spineMat:GetTranslation()
+			tuckPos.x = nPos.x + (sPos.x - nPos.x) * C.NECK_TUCK_LERP
+			tuckPos.y = nPos.y + (sPos.y - nPos.y) * C.NECK_TUCK_LERP
+			tuckPos.z = nPos.z + (sPos.z - nPos.z) * C.NECK_TUCK_LERP
+		elseif neckMat then
+			tuckPos = neckMat:GetTranslation()
+		elseif spineMat then
+			tuckPos = spineMat:GetTranslation()
+		else
+			tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
+		end
 	elseif spineMat then
 		tuckPos = spineMat:GetTranslation()
+	elseif neckMat then
+		tuckPos = neckMat:GetTranslation()
+		tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
 	else
 		tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
 	end
@@ -521,6 +625,15 @@ local function collapseHeadSubtree(ply)
 				-- Guard against bones marked unwriteable outside SetupBones
 				pcall(ply.SetBoneMatrix, ply, bone, mat)
 			end
+		end
+	end
+
+	if S.hiddenNeckBone and S.hiddenNeckBone >= 0 and S.hiddenNeckBone < boneCount then
+		local nm = ply:GetBoneMatrix(S.hiddenNeckBone)
+		if nm then
+			nm:SetScale(VEC_HIDE)
+			nm:SetTranslation(tuckPos)
+			pcall(ply.SetBoneMatrix, ply, S.hiddenNeckBone, nm)
 		end
 	end
 end
@@ -687,6 +800,31 @@ local function buildHeadSubtree(ply, headBone)
 	end
 end
 
+local function buildHeadHideMaterials(ply)
+	local out = {}
+	local mats = ply:GetMaterials()
+	if not mats then return out, false end
+
+	local foundFace = false
+	for i = 1, #mats do
+		local m = mats[i]
+		if m and m ~= "" then
+			local lm = string_lower(m)
+			if nameContainsAny(lm, HEAD_MAT_INCLUDE) and not nameContainsAny(lm, HEAD_MAT_EXCLUDE) then
+				out[#out + 1] = i - 1
+				if string_find(lm, "face", 1, true)
+					or string_find(lm, "cylmap", 1, true)
+					or string_find(lm, "head", 1, true)
+					or string_find(lm, "neck", 1, true) then
+					foundFace = true
+				end
+			end
+		end
+	end
+
+	return out, foundFace
+end
+
 local function updateModelCache(ply, now)
 	ensureBoneCallback(ply)
 	local mdl = ply:GetModel()
@@ -700,6 +838,8 @@ local function updateModelCache(ply, now)
 			S.neckBone = nil
 			S.spineBone = nil
 			S.headSubtree = {}
+			S.headHideMats = {}
+			S.hasFaceMaterial = false
 			S.eyeAttID = nil
 		end
 		return nil
@@ -744,6 +884,7 @@ local function updateModelCache(ply, now)
 	S.neckBone = findBoneFromCandidates(ply, boneCount, NECK_BONE_CANDIDATES)
 	S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
 	S.headSubtree = {}
+	S.headHideMats, S.hasFaceMaterial = buildHeadHideMaterials(ply)
 	S.eyeAttID = findEyeAttachment(ply)
 	S.nextAttRetry = now + C.EYE_ATT_RETRY_INTERVAL
 
@@ -1589,6 +1730,24 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	S.hiddenHeadPly = ply
 	S.hiddenHeadBone = S.headBone
 	S.hiddenHeadModel = S.lastModel
+
+	-- Hide dedicated face/neck/eye/mouth/glasses submaterials so collars stay completely round and intact
+	local matList = S.headHideMats
+	if #matList > 0 then
+		S.matOverrideActive = true
+		for i = 1, #matList do
+			render_MaterialOverrideByIndex(matList[i], MAT_HEAD_INVIS)
+		end
+	end
+
+	-- Only collapse Neck1 as a fallback on single-atlas models without a dedicated face/head material
+	if not S.hasFaceMaterial and S.neckBone and S.neckBone >= 0 and S.neckBone < S.lastBoneCount then
+		S.savedNeckScale:Set(ply:GetManipulateBoneScale(S.neckBone))
+		S.hiddenNeckBone = S.neckBone
+		ply:ManipulateBoneScale(S.neckBone, VEC_HIDE)
+	else
+		S.hiddenNeckBone = nil
+	end
 
 	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
 
