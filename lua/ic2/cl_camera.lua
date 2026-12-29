@@ -82,25 +82,25 @@ local C = {
 	EYE_ATT_RETRY_INTERVAL = 0.5,
 
 	BONE_SANITY_DIST_SQR = 1600,
-	BASE_MIN_FWD = 3.5,
-	TORSO_FWD_PAD_UPRIGHT = 2.5,
-	TORSO_FWD_MAX = 14,
-	DOWN_START_PITCH = 10,
-	DOWN_SPAN_PITCH = 70,
-	DOWN_EXTRA_FWD = 8.5,
-	DOWN_CROUCH_FWD = 2.0,
-	DOWN_FOV_PAD_SCALE = 4.5,
-	DOWN_EXTRA_Z = 2.0,
-	UP_START_PITCH = 15,
-	UP_SPAN_PITCH = 70,
-	UP_EXTRA_FWD = 3.0,
-	NO_HEAD_HIDE_EXTRA_FWD = 2.5,
-	NECK_Z_PAD = 3.5,
-	HEAD_Z_PAD = 0.5,
+	BASE_MIN_FWD = 2.5,
+	TORSO_FWD_PAD_UPRIGHT = 1.5,
+	TORSO_FWD_MAX = 10,
+	DOWN_START_PITCH = 20,
+	DOWN_SPAN_PITCH = 65,
+	DOWN_EXTRA_FWD = 4.0,
+	DOWN_CROUCH_FWD = 1.0,
+	DOWN_FOV_PAD_SCALE = 1.5,
+	DOWN_EXTRA_Z = 0.0,
+	UP_START_PITCH = 20,
+	UP_SPAN_PITCH = 65,
+	UP_EXTRA_FWD = 1.5,
+	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
+	NECK_Z_PAD = 2.5,
+	HEAD_Z_PAD = 0.0,
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -2.0,
-	Z_FLOOR_CLAMP_MAX = 4.5,
-	MAX_CAM_DIST = 30,
+	Z_FLOOR_CLAMP_MAX = 2.5,
+	MAX_CAM_DIST = 18,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
 
@@ -1388,10 +1388,10 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	S.hiddenHeadBone = S.headBone
 	S.hiddenHeadModel = S.lastModel
 
-	-- ManipulateBoneScale + BuildBonePositions callback hides head on SetupBones paths;
-	-- pcall-guarded collapseHeadSubtree also covers cached bone passes without throwing errors.
+	-- Force DrawModel to rebuild bones so ManipulateBoneScale + BuildBonePositions
+	-- actually hide the head/glasses on every frame (even if bones were cached earlier).
 	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
-	collapseHeadSubtree(ply)
+	ply:InvalidateBoneCache()
 end)
 
 hook.Add("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK", function(_, ply)
