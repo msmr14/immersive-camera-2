@@ -4,7 +4,7 @@ local CFG = I.CFG
 
 local LocalPlayer = LocalPlayer
 local IsValid = IsValid
-local RealTime = RealTime
+local CurTime = CurTime
 local math_Clamp = math.Clamp
 local string_find = string.find
 local string_lower = string.lower
@@ -53,15 +53,20 @@ local function isActiveThisFrame()
 	return fn ~= nil and fn()
 end
 
-local function isWeaponBlacklisted(wep)
+local function isWeaponHardBlacklisted(wep)
 	if not IsValid(wep) then return false end
 
 	local class = wep:GetClass()
-	if DEFAULT_BLACKLIST[class] or I.IsWeaponUserBlacklisted(class) then
-		return true
-	end
+	if DEFAULT_BLACKLIST[class] then return true end
 
 	return wep.NoImmersiveCam == true or wep.IC2_Blacklist == true
+end
+
+local function isWeaponBlacklisted(wep)
+	if not IsValid(wep) then return false end
+	if isWeaponHardBlacklisted(wep) then return true end
+
+	return I.IsWeaponUserBlacklisted(wep:GetClass())
 end
 
 local function isHandsClass(wep)
@@ -84,17 +89,18 @@ local function isHandsClass(wep)
 end
 
 local function isVManipActive()
+	local now = CurTime()
 	if VManip and isfunction(VManip.IsActive) and VManip:IsActive() then
-		vmanipGraceUntil = RealTime() + VMANIP_GRACE_SEC
+		vmanipGraceUntil = now + VMANIP_GRACE_SEC
 		return true
 	end
 
 	if VManip and isstring(VManip.CurAnim) and VManip.CurAnim ~= "" then
-		vmanipGraceUntil = RealTime() + VMANIP_GRACE_SEC
+		vmanipGraceUntil = now + VMANIP_GRACE_SEC
 		return true
 	end
 
-	if RealTime() < vmanipGraceUntil then
+	if now < vmanipGraceUntil then
 		return true
 	end
 
@@ -131,6 +137,14 @@ local function isWeaponCustomizing(wep)
 		return true
 	end
 
+	if wep.CW20Weapon and wep.dt and wep.dt.State == (CW_CUSTOMIZE or 4) then
+		return true
+	end
+
+	if wep.IsFAS2Weapon and wep.dt and wep.dt.Status == (FAS_STAT_CUSTOMIZE or 3) then
+		return true
+	end
+
 	return false
 end
 
@@ -138,6 +152,7 @@ local function isPlayerInExternalVehicle(ply)
 	if ply:InVehicle() then return true end
 	if IsValid(ply:GetDrivingEntity()) then return true end
 	if IsValid(ply:GetNWEntity("GlideVehicle")) then return true end
+	if isfunction(ply.lvsGetVehicle) and IsValid(ply:lvsGetVehicle()) then return true end
 	if isfunction(ply.lfsGetPlane) and IsValid(ply:lfsGetPlane()) then return true end
 	if isfunction(ply.GetSimfphys) and IsValid(ply:GetSimfphys()) then return true end
 
@@ -146,12 +161,13 @@ end
 
 local function isPlayerRagdolled(ply)
 	if ply.Fake == true then return true end
-	if ply:GetNWBool("RagmodRagdoll", false) then return true end
-	if ply:GetNWBool("IsRagdoll", false) then return true end
-	if ply:GetNWBool("IsRagdolled", false) then return true end
-	if ply:GetNWBool("Ragmod", false) then return true end
-	if IsValid(ply:GetNWEntity("RagmodRagdoll")) then return true end
-	if IsValid(ply:GetNWEntity("Ragdoll")) then return true end
+	if ply:GetNWBool("RagmodRagdoll", false) or ply:GetNW2Bool("RagmodRagdoll", false) then return true end
+	if ply:GetNWBool("IsRagdoll", false) or ply:GetNW2Bool("IsRagdoll", false) then return true end
+	if ply:GetNWBool("IsRagdolled", false) or ply:GetNW2Bool("IsRagdolled", false) then return true end
+	if ply:GetNWBool("Ragmod", false) or ply:GetNW2Bool("Ragmod", false) then return true end
+	if IsValid(ply:GetNWEntity("RagmodRagdoll")) or IsValid(ply:GetNW2Entity("RagmodRagdoll")) then return true end
+	if IsValid(ply:GetNWEntity("rm_Ragdoll")) or IsValid(ply:GetNW2Entity("rm_Ragdoll")) then return true end
+	if IsValid(ply:GetNWEntity("Ragdoll")) or IsValid(ply:GetNW2Entity("Ragdoll")) then return true end
 
 	return false
 end
@@ -200,10 +216,12 @@ local function getWeaponAimState(ply, wep)
 		end
 	end
 
-	-- ARC9 (continuous GetSightAmount 0..1; return 0 on entry frame so contADS stays continuous)
+	-- ARC9 (ThinkSights clears local sighted on Safe/NearWall without clearing InSights)
 	if wep.ARC9 then
 		local amt = isfunction(wep.GetSightAmount) and clampProgress(wep:GetSightAmount()) or nil
-		local inSights = isfunction(wep.GetInSights) and wep:GetInSights() == true
+		local blocked = (isfunction(wep.GetSafe) and wep:GetSafe() == true)
+			or (isfunction(wep.GetIsNearWall) and wep:GetIsNearWall() == true)
+		local inSights = not blocked and isfunction(wep.GetInSights) and wep:GetInSights() == true
 		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt or 0
 	end
@@ -292,6 +310,8 @@ local function getImmerseState(ply)
 		or isPlayerInExternalVehicle(ply)
 		or ply:GetViewEntity() ~= ply
 		or ply:GetObserverMode() ~= OBS_MODE_NONE
+		or ply:IsPlayingTaunt()
+		or ply:GetNoDraw()
 		or (g_VR ~= nil and g_VR.active == true)
 		or (ARC9 ~= nil and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw)) then
 		return false, false, nil, true
@@ -348,6 +368,18 @@ local function shouldHideViewModel(_, wep)
 		return false
 	end
 
+	if g_VR ~= nil and g_VR.active == true then
+		return false
+	end
+
+	if render.GetRenderTarget() ~= nil then
+		return false
+	end
+
+	if ARC9 ~= nil and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw) then
+		return false
+	end
+
 	if isVManipActive() then
 		return false
 	end
@@ -360,6 +392,7 @@ local function shouldHideViewModel(_, wep)
 end
 
 I.IsVManipActive = isVManipActive
+I.IsWeaponHardBlacklisted = isWeaponHardBlacklisted
 I.GetImmerseState = getImmerseState
 I.ShouldHideViewModel = shouldHideViewModel
 

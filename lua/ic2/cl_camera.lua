@@ -57,9 +57,9 @@ local C = {
 	SOUND_PITCH_DELTA = 1.0,
 	SOUND_RETRY_COOLDOWN = 0.5,
 
-	WIND_START_SPEED = 350,
-	WIND_STOP_SPEED = 320,
-	WIND_SPEED_SPAN = 420,
+	WIND_START_SPEED = 460,
+	WIND_STOP_SPEED = 420,
+	WIND_SPEED_SPAN = 400,
 	WIND_MAX_VOL = 0.45,
 	WIND_BASE_PITCH = 90,
 	WIND_PITCH_SCALE = 0.04,
@@ -81,6 +81,7 @@ local C = {
 	EYE_OFFSET_MAX_Z = 14,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
+	MAX_BONE_RETRIES = 4,
 
 	BONE_SANITY_DIST_SQR = 1600,
 	BASE_MIN_FWD = 2.5,
@@ -91,13 +92,11 @@ local C = {
 	DOWN_EXTRA_FWD = 5.5,
 	DOWN_CROUCH_FWD = 1.5,
 	DOWN_FOV_PAD_SCALE = 1.5,
-	DOWN_EXTRA_Z = 0.0,
 	UP_START_PITCH = 20,
 	UP_SPAN_PITCH = 65,
 	UP_EXTRA_FWD = 1.5,
 	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
 	NECK_Z_PAD = 2.5,
-	HEAD_Z_PAD = 0.0,
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -2.0,
 	Z_FLOOR_CLAMP_MAX = 2.5,
@@ -117,10 +116,11 @@ local C = {
 	ADS_VM_HANDOFF_THRESHOLD = 0.002,
 	NECK_TUCK_LERP = 0.35,
 	NECK_TUCK_FALLBACK_Z = 4.0,
-	CONT_ADS_RATE_MIN = 12,
+	CONT_ADS_RATE_MIN = 4,
 	WALL_ZNEAR_PAD = 0.35,
-	MIN_WALL_ZNEAR = 0.25,
+	MIN_WALL_ZNEAR = 0.75,
 	MAX_ZNEAR = 3.5,
+	HORPLUS_VERT_RATIO = 0.75,
 
 	LANDING_MIN_VEL_Z = -160,
 	LANDING_MAX_VEL_Z = 850,
@@ -132,11 +132,19 @@ local C = {
 	SACCADE_MAX_SPEED = 35,
 }
 
--- Non-zero scale preserves an invertible bone matrix (avoids NaN shadow/render artifacts)
-local VEC_HIDE = Vector(0.001, 0.001, 0.001)
+-- Clean up any leaked handles from a previous hot-reload of cl_camera.lua
+if I.CameraCleanup then
+	pcall(I.CameraCleanup)
+end
+
+-- Non-zero scale >= 0.01 preserves invertible normal matrices (det = 1e-6) for AO/GI/SSR shaders
+local VEC_HIDE = Vector(0.01, 0.01, 0.01)
+local VEC_ONE = Vector(1, 1, 1)
 local HULL_SIZE = 4.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
+local RAY_SX = {0, 1, -1, 1, -1, 1, -1, 0, 0}
+local RAY_SY = {0, 1, 1, -1, -1, 0, 0, 1, -1}
 
 local HEAD_BONE_CANDIDATES = {
 	"ValveBiped.Bip01_Head1",
@@ -212,6 +220,7 @@ local S = {
 	hideVM = false,
 	inWeaponCalcView = false,
 	inADSHandoff = false,
+	adsOffsetWeight = 0,
 	hasEyeOff = false,
 	hasLastEyeYaw = false,
 	lastViewOffZ = nil,
@@ -225,6 +234,7 @@ local S = {
 	lastModel = "",
 	lastBoneCount = 0,
 	nextAttRetry = 0,
+	boneRetryCount = 0,
 	headBone = nil,
 	neckBone = nil,
 	spineBone = nil,
@@ -454,12 +464,14 @@ local function restoreHeadPass(invalidateCache)
 
 	local ply = S.hiddenHeadPly
 	local hBone = S.hiddenHeadBone
-	if IsValid(ply) and ply:GetModel() == S.hiddenHeadModel then
+	if IsValid(ply) then
 		local boneCount = ply:GetBoneCount()
 		if hBone and hBone >= 0 and hBone < boneCount then
-			ply:ManipulateBoneScale(hBone, S.savedHeadScale)
+			-- Restore VEC_ONE if model changed so the new model never keeps a shrunken bone index
+			local restoreVec = ply:GetModel() == S.hiddenHeadModel and S.savedHeadScale or VEC_ONE
+			ply:ManipulateBoneScale(hBone, restoreVec)
 		end
-		if invalidateCache then
+		if invalidateCache and ply:GetModel() == S.hiddenHeadModel then
 			ply:InvalidateBoneCache()
 		end
 	end
@@ -546,6 +558,7 @@ local function resetDynamicState(angles, health)
 	S.drawBody = false
 	S.hideVM = false
 	S.inADSHandoff = false
+	S.adsOffsetWeight = 0
 	S.hasEyeOff = false
 	S.lastViewOffZ = nil
 	S.lastCrouching = false
@@ -694,7 +707,8 @@ local function updateModelCache(ply, now)
 
 	if mdl == S.lastModel and boneCount == S.lastBoneCount then
 		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone or not S.eyeAttID
-		if needBoneRetry and now >= S.nextAttRetry then
+		if needBoneRetry and S.boneRetryCount < C.MAX_BONE_RETRIES and now >= S.nextAttRetry then
+			S.boneRetryCount = S.boneRetryCount + 1
 			if not S.headBone and not S.isHeadHiddenThisPass then
 				ply:SetupBones()
 			end
@@ -725,6 +739,7 @@ local function updateModelCache(ply, now)
 	end
 	S.lastModel = mdl
 	S.lastBoneCount = boneCount
+	S.boneRetryCount = 0
 	S.headBone = findHeadBone(ply, boneCount)
 	S.neckBone = findBoneFromCandidates(ply, boneCount, NECK_BONE_CANDIDATES)
 	S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
@@ -758,8 +773,8 @@ end
 
 net.Receive(NET.FLINCH, function()
 	local amount = net.ReadFloat()
-	local dirFwd = net.ReadInt(8) / 127
-	local dirRight = net.ReadInt(8) / 127
+	local dirFwd = math_Clamp(net.ReadInt(8) / 127, -1, 1)
+	local dirRight = math_Clamp(net.ReadInt(8) / 127, -1, 1)
 
 	if not isFiniteNumber(amount) or amount < 0 then return end
 
@@ -817,8 +832,8 @@ local function updateWindAudio(ply, now, dt, totalSpeed, underwater, noclip)
 		targetVol = math_Clamp(
 			(totalSpeed - C.WIND_STOP_SPEED) / C.WIND_SPEED_SPAN,
 			0,
-			C.WIND_MAX_VOL
-		) * S.camWeight
+			1
+		) * C.WIND_MAX_VOL * S.camWeight
 	end
 
 	audio.vol = math_Approach(audio.vol, targetVol, dt * (overThresh and 2.2 or 3.5))
@@ -931,7 +946,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local crouching = ply:Crouching()
 	local crouchTransition = S.lastViewOffZ == nil
 		or crouching ~= S.lastCrouching
-		or math_abs(viewOffZ - S.lastViewOffZ) > 0.05
+		or math_abs(viewOffZ - S.lastViewOffZ) > 1.0
 	S.lastViewOffZ = viewOffZ
 	S.lastCrouching = crouching
 
@@ -965,7 +980,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	SCRATCH.targetAng.r = baseEyeAng.r + S.smoothHeadR
 end
 
-local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ)
+local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ, adsLerp)
 	SCRATCH.yawAng.p = 0
 	SCRATCH.yawAng.y = baseEyeAng.y
 	SCRATCH.yawAng.r = 0
@@ -1005,11 +1020,11 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 
 	local refZ
 	if neckPos then
-		refZ = neckPos.z + (C.NECK_Z_PAD + downT * C.DOWN_EXTRA_Z) * mdlScale
+		refZ = neckPos.z + C.NECK_Z_PAD * mdlScale
 	elseif headPos then
-		refZ = headPos.z + (C.HEAD_Z_PAD + downT * C.DOWN_EXTRA_Z) * mdlScale
+		refZ = headPos.z
 	else
-		refZ = baseEyePos.z + (C.EYE_Z_FLOOR + downT * C.DOWN_EXTRA_Z) * mdlScale
+		refZ = baseEyePos.z + C.EYE_Z_FLOOR * mdlScale
 	end
 	refZ = math_Clamp(
 		refZ,
@@ -1017,20 +1032,42 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 		baseEyePos.z + C.Z_FLOOR_CLAMP_MAX * mdlScale
 	)
 
-	local camX = SCRATCH.eyePos.x + SCRATCH.shakePos.x + yawFwd.x * ox + yawRgt.x * oy
-	local camY = SCRATCH.eyePos.y + SCRATCH.shakePos.y + yawFwd.y * ox + yawRgt.y * oy
-	local camZ = SCRATCH.eyePos.z + SCRATCH.shakePos.z + oz + dynZ + downT * C.DOWN_EXTRA_Z * mdlScale
-
-	-- Enforce strict horizontal forward clearance and collar floor after all user/procedural/shake offsets
-	local curFwd = (camX - baseEyePos.x) * yawFwd.x + (camY - baseEyePos.y) * yawFwd.y
-	if curFwd < minFwd then
-		local push = minFwd - curFwd
-		camX = camX + yawFwd.x * push
-		camY = camY + yawFwd.y * push
+	-- In custom ADS offset mode (ads_mode == 2), apply offsets in full aimed camera basis
+	local camX, camY, camZ
+	if adsLerp > 0.001 then
+		local aimFwd = baseEyeAng:Forward()
+		local aimRgt = baseEyeAng:Right()
+		local aimUp = baseEyeAng:Up()
+		local hipOx = Lerp(adsLerp, ox, 0)
+		local hipOy = Lerp(adsLerp, oy, 0)
+		local hipOz = Lerp(adsLerp, oz, 0)
+		camX = SCRATCH.eyePos.x + SCRATCH.shakePos.x + yawFwd.x * hipOx + yawRgt.x * hipOy
+			+ (aimFwd.x * CFG.ads_offset_x + aimRgt.x * CFG.ads_offset_y + aimUp.x * CFG.ads_offset_z) * adsLerp
+		camY = SCRATCH.eyePos.y + SCRATCH.shakePos.y + yawFwd.y * hipOx + yawRgt.y * hipOy
+			+ (aimFwd.y * CFG.ads_offset_x + aimRgt.y * CFG.ads_offset_y + aimUp.y * CFG.ads_offset_z) * adsLerp
+		camZ = SCRATCH.eyePos.z + SCRATCH.shakePos.z + hipOz + dynZ
+			+ (aimFwd.z * CFG.ads_offset_x + aimRgt.z * CFG.ads_offset_y + aimUp.z * CFG.ads_offset_z) * adsLerp
+	else
+		camX = SCRATCH.eyePos.x + SCRATCH.shakePos.x + yawFwd.x * ox + yawRgt.x * oy
+		camY = SCRATCH.eyePos.y + SCRATCH.shakePos.y + yawFwd.y * ox + yawRgt.y * oy
+		camZ = SCRATCH.eyePos.z + SCRATCH.shakePos.z + oz + dynZ
 	end
 
-	if camZ < refZ then
-		camZ = refZ
+	-- Relax body-clearance floor during custom ADS offset so negative/low sight offsets work
+	local floorWeight = 1 - adsLerp
+	if floorWeight > 0.001 then
+		local effMinFwd = minFwd * floorWeight
+		local curFwd = (camX - baseEyePos.x) * yawFwd.x + (camY - baseEyePos.y) * yawFwd.y
+		if curFwd < effMinFwd then
+			local push = effMinFwd - curFwd
+			camX = camX + yawFwd.x * push
+			camY = camY + yawFwd.y * push
+		end
+
+		local effRefZ = Lerp(floorWeight, baseEyePos.z - 8 * mdlScale, refZ)
+		if camZ < effRefZ then
+			camZ = effRefZ
+		end
 	end
 
 	SCRATCH.camPos.x = camX
@@ -1041,9 +1078,10 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 	local dx = SCRATCH.camPos.x - baseEyePos.x
 	local dy = SCRATCH.camPos.y - baseEyePos.y
 	local dz = SCRATCH.camPos.z - baseEyePos.z
+	local distSqr = dx * dx + dy * dy + dz * dz
 	local maxDist = C.MAX_CAM_DIST * mdlScale
-	if (dx * dx + dy * dy + dz * dz) > (maxDist * maxDist) then
-		local inv = maxDist / SCRATCH.camPos:Distance(baseEyePos)
+	if distSqr > (maxDist * maxDist) then
+		local inv = maxDist / math_sqrt(distSqr)
 		SCRATCH.camPos.x = baseEyePos.x + dx * inv
 		SCRATCH.camPos.y = baseEyePos.y + dy * inv
 		SCRATCH.camPos.z = baseEyePos.z + dz * inv
@@ -1054,9 +1092,15 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 	end
 end
 
+local function clearCameraFilter()
+	CAM_FILTER[1] = nil
+	CAM_FILTER[2] = nil
+	CAM_FILTER[3] = nil
+end
+
 local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	if noclip or blend == 0 then
-		return SCRATCH.camPos, nil
+		return SCRATCH.camPos
 	end
 
 	local heldEnt = nil
@@ -1070,10 +1114,6 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	TRACE_CAM.endpos:Set(SCRATCH.camPos)
 	util_TraceHull(TRACE_CAM)
 
-	CAM_FILTER[1] = nil
-	CAM_FILTER[2] = nil
-	CAM_FILTER[3] = nil
-
 	if CAM_TRACE_OUT.StartSolid then
 		-- Retry from hull center (always inside open space when player is pressed into a corner)
 		local pPos = ply:GetPos()
@@ -1081,17 +1121,16 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 		TRACE_CAM.start.y = pPos.y
 		TRACE_CAM.start.z = pPos.z + (ply:Crouching() and 18 or 32)
 		TRACE_CAM.endpos:Set(SCRATCH.camPos)
-		packCameraFilter(ply, activeWep, heldEnt)
 		util_TraceHull(TRACE_CAM)
-		CAM_FILTER[1] = nil
-		CAM_FILTER[2] = nil
-		CAM_FILTER[3] = nil
-		if not CAM_TRACE_OUT.StartSolid and CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos) then
-			return CAM_TRACE_OUT.HitPos, CAM_TRACE_OUT.HitPos:Distance(baseEyePos)
+		clearCameraFilter()
+		if not CAM_TRACE_OUT.StartSolid then
+			return (CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos))
+				and CAM_TRACE_OUT.HitPos or SCRATCH.camPos
 		end
-		return baseEyePos, 0
+		return baseEyePos
 	end
 
+	clearCameraFilter()
 	if CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos) then
 		return CAM_TRACE_OUT.HitPos
 	end
@@ -1099,17 +1138,12 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	return SCRATCH.camPos
 end
 
-local function clearCameraFilter()
-	CAM_FILTER[1] = nil
-	CAM_FILTER[2] = nil
-	CAM_FILTER[3] = nil
-end
-
 local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNear)
 	local sh = ScrH()
 	local aspect = sh > 0 and (ScrW() / sh) or 1.7778
-	local tanH = math_tan(fov * C.DEG2RAD_HALF)
-	local tanV = tanH / math_max(aspect, 0.5)
+	-- Source Engine CViewSetup.fov is 4:3-normalized Hor+ FOV
+	local tanV = math_tan(fov * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
+	local tanH = tanV * math_max(aspect, 0.5)
 	local diagFactor = math_sqrt(1 + tanH * tanH + tanV * tanV)
 	local reach = targetZNear + C.WALL_ZNEAR_PAD
 	local guardR = reach * diagFactor
@@ -1121,7 +1155,7 @@ local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNea
 	end
 	packCameraFilter(ply, activeWep, heldEnt)
 
-	-- Fast broadphase: 0 corner rays in open space
+	-- Fast broadphase: 0 narrowphase rays in open space
 	SCRATCH.guardMins.x = -guardR
 	SCRATCH.guardMins.y = -guardR
 	SCRATCH.guardMins.z = -guardR
@@ -1137,7 +1171,7 @@ local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNea
 		return targetZNear
 	end
 
-	-- Narrowphase: trace center + 4 exact frustum near-plane corners along forward depth
+	-- Narrowphase: center + 4 corners + 4 edge midpoints (9 rays) with normal-scaled clearance
 	local fwd = angles:Forward()
 	local rgt = angles:Right()
 	local up = angles:Up()
@@ -1149,9 +1183,9 @@ local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNea
 	local rx, ry, rz = rgt.x * tanH, rgt.y * tanH, rgt.z * tanH
 	local ux, uy, uz = up.x * tanV, up.y * tanV, up.z * tanV
 
-	for i = 1, 5 do
-		local sx = i == 2 and 1 or (i == 3 and -1 or (i == 4 and 1 or (i == 5 and -1 or 0)))
-		local sy = (i == 2 or i == 3) and 1 or ((i == 4 or i == 5) and -1 or 0)
+	for i = 1, 9 do
+		local sx = RAY_SX[i]
+		local sy = RAY_SY[i]
 		SCRATCH.rayEnd.x = ox + (fx + rx * sx + ux * sy) * reach
 		SCRATCH.rayEnd.y = oy + (fy + ry * sx + uy * sy) * reach
 		SCRATCH.rayEnd.z = oz + (fz + rz * sx + uz * sy) * reach
@@ -1160,7 +1194,10 @@ local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNea
 			safeZNear = C.MIN_WALL_ZNEAR
 			break
 		elseif RAY_TRACE_OUT.Hit then
-			local allowed = RAY_TRACE_OUT.Fraction * reach - C.WALL_ZNEAR_PAD
+			local n = RAY_TRACE_OUT.HitNormal
+			local cosA = math_abs(n.x * fx + n.y * fy + n.z * fz)
+			local effPad = math_Clamp(C.WALL_ZNEAR_PAD / math_max(cosA, 0.35), C.WALL_ZNEAR_PAD, 1.0)
+			local allowed = RAY_TRACE_OUT.Fraction * reach - effPad
 			if allowed < safeZNear then
 				safeZNear = allowed
 			end
@@ -1168,7 +1205,8 @@ local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNea
 	end
 
 	clearCameraFilter()
-	return math_Clamp(safeZNear, C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
+	local clamped = math_Clamp(safeZNear, C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
+	return isFiniteNumber(clamped) and clamped or C.MIN_WALL_ZNEAR
 end
 
 local function stepProceduralEffects(ply, vel, plyPos, baseEyeAng, now, dt, rawDt, doDerivatives, noclip, underwater)
@@ -1178,12 +1216,10 @@ local function stepProceduralEffects(ply, vel, plyPos, baseEyeAng, now, dt, rawD
 	local intensity = CFG.intensity
 
 	if CFG.roll_lean then
-		if doDerivatives then
+		if dt > 0 then
 			local yawDelta = math_Clamp(math_AngleDifference(baseEyeAng.y, S.lastEyeYaw), -25, 25)
-			local turnTarget = math_Clamp(-(yawDelta / rawDt) * 0.012, -3.5, 3.5)
+			local turnTarget = math_Clamp(-(yawDelta / dt) * 0.012, -3.5, 3.5)
 			S.currentTurnRoll = Lerp(damp(12, dt), S.currentTurnRoll, turnTarget)
-		else
-			S.currentTurnRoll = Lerp(damp(8, dt), S.currentTurnRoll, 0)
 		end
 		local strafeSpeed = vel:Dot(ply:GetRight())
 		local strafeTarget = math_Clamp(strafeSpeed * 0.01, -2.8, 2.8)
@@ -1231,15 +1267,13 @@ local function stepProceduralEffects(ply, vel, plyPos, baseEyeAng, now, dt, rawD
 			S.smoothVel.z = Lerp(vAlpha, S.smoothVel.z, vel.z)
 		end
 
-		if doDerivatives and not teleported then
-			SCRATCH.accel.x = (S.smoothVel.x - S.lastSmoothVel.x) / rawDt
-			SCRATCH.accel.y = (S.smoothVel.y - S.lastSmoothVel.y) / rawDt
+		if dt > 0 and not teleported then
+			SCRATCH.accel.x = (S.smoothVel.x - S.lastSmoothVel.x) / dt
+			SCRATCH.accel.y = (S.smoothVel.y - S.lastSmoothVel.y) / dt
 			SCRATCH.accel.z = 0
 			local fwdAccel = SCRATCH.accel:Dot(ply:GetForward())
 			local gTarget = math_Clamp(-fwdAccel * 0.0028, -2.2, 2.2) * intensity
 			S.currentGforcePitch = Lerp(damp(8, dt), S.currentGforcePitch, gTarget)
-		else
-			S.currentGforcePitch = Lerp(damp(8, dt), S.currentGforcePitch, 0)
 		end
 		S.lastSmoothVel:Set(S.smoothVel)
 	else
@@ -1300,12 +1334,19 @@ local function stepProceduralEffects(ply, vel, plyPos, baseEyeAng, now, dt, rawD
 	end
 
 	local heartActive = CFG.heartbeat and curHealth > 0 and curHealth <= C.CRIT_HP
-	local heartPulseFOV = updateHeartbeatAudio(ply, now, dt, heartActive, curHealth)
+	local heartPulseFOV = updateHeartbeatAudio(ply, now, dt, heartActive, curHealth) * intensity
 	updateWindAudio(ply, now, dt, totalSpeed, underwater, noclip)
 	return heartPulseFOV
 end
 
 local function hardStopCamera(angles, health)
+	if S.camWeight == 0
+		and not S.isHeadHiddenThisPass
+		and not S.windAudio.patch
+		and not S.heartAudio.patch
+		and S.lastCalcFrame < 0 then
+		return
+	end
 	S.camWeight = 0
 	S.lastCalcFrame = -10
 	S.lastSimFrame = -10
@@ -1331,8 +1372,7 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local isNewSimFrame = curFrame ~= S.lastSimFrame
 	local wasStale = (curFrame - S.lastCalcFrame) > 2
 	local rawDt = FrameTime()
-	local dt = math_Clamp(rawDt, C.RAW_DT_MIN, C.SIM_DT_MAX)
-	local doDerivatives = rawDt >= C.RAW_DT_MIN and rawDt <= C.RAW_DT_DERIV_MAX
+	local dt = rawDt > 0 and math_Clamp(rawDt, C.RAW_DT_MIN, C.SIM_DT_MAX) or 0
 	local now = CurTime()
 
 	local canImmerse, isAiming, aimProgress, instantExit = getImmerseState(ply)
@@ -1354,8 +1394,18 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
 		else
 			local target = canImmerse and 1 or 0
-			local rate = isAiming and math_max(CFG.transition * 2.5, 10) or CFG.transition
+			local rate = isAiming and math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN) or CFG.transition
 			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
+		end
+
+		if CFG.ads_mode == 2 and isAiming then
+			if aimProgress ~= nil then
+				S.adsOffsetWeight = smoothStep(aimProgress)
+			else
+				S.adsOffsetWeight = math_Approach(S.adsOffsetWeight, 1, dt * CFG.transition)
+			end
+		else
+			S.adsOffsetWeight = math_Approach(S.adsOffsetWeight, 0, dt * CFG.transition)
 		end
 	end
 
@@ -1380,13 +1430,15 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		and (isAiming or (aimProgress ~= nil and aimProgress > C.ADS_VM_HANDOFF_THRESHOLD))
 	S.inADSHandoff = inADSHandoff
 
-	-- Decay stale ARC9 scope magnification when returning to hipfire (ARC9 skips CalcView while drawviewer = true)
+	-- Only decay stale ARC9 scope magnification when truly out of ADS (never fight ads_mode 1/2 scopes)
+	local trulyOutOfADS = not isAiming and (aimProgress == nil or aimProgress <= C.ADS_VM_HANDOFF_THRESHOLD)
 	if IsValid(activeWep)
 		and activeWep.ARC9
-		and not inADSHandoff
+		and trulyOutOfADS
 		and isFiniteNumber(activeWep.SmoothedMagnification)
 		and activeWep.SmoothedMagnification ~= 1 then
-		activeWep.SmoothedMagnification = math_Approach(activeWep.SmoothedMagnification, 1, dt * 15)
+		local mag = activeWep.SmoothedMagnification
+		activeWep.SmoothedMagnification = math_Approach(mag, 1, dt * math_abs(mag - 1) * 25)
 	end
 
 	local baseOrigin, baseAngles, baseFov = applyWeaponCalcView(ply, activeWep, origin, angles, fov)
@@ -1422,15 +1474,15 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local noclip = ply:GetMoveType() == MOVETYPE_NOCLIP
 	local intensity = CFG.intensity
 	local heartPulseFOV = 0
-	if isNewSimFrame then
+	if isNewSimFrame and dt > 0 then
 		heartPulseFOV = stepProceduralEffects(
 			ply, ply:GetVelocity(), ply:GetPos(), baseEyeAng, now, dt, rawDt,
-			doDerivatives, noclip, ply:WaterLevel() >= 3
+			rawDt > 0, noclip, ply:WaterLevel() >= 3
 		)
 	else
 		local curHealth = ply:Health()
 		if CFG.heartbeat and curHealth > 0 and curHealth <= C.CRIT_HP then
-			heartPulseFOV = -(S.heartIntensity * 1.4 + S.heartPulse * S.heartIntensity * 2.2)
+			heartPulseFOV = -(S.heartIntensity * 1.4 + S.heartPulse * S.heartIntensity * 2.2) * intensity
 		end
 	end
 
@@ -1457,20 +1509,16 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		SCRATCH.shakePos:Mul(C.MAX_SHAKE_DIST)
 	end
 
-	local adsLerp = 0
-	if CFG.ads_mode == 2 and isAiming then
-		adsLerp = smoothStep(aimProgress ~= nil and aimProgress or 1)
-	end
-
-	local ox = Lerp(adsLerp, CFG.offset_x, CFG.ads_offset_x)
-	local oy = Lerp(adsLerp, CFG.offset_y, CFG.ads_offset_y)
-	local oz = Lerp(adsLerp, CFG.offset_z, CFG.ads_offset_z)
+	local adsLerp = smoothStep(S.adsOffsetWeight)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
 	-- ARC9 SightAmount is linear, so smoothStep gives a matching S-curve with zero start/end jerk
 	local blend = smoothStep(S.camWeight)
 	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
-	applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov * effFovScale, ox, oy, oz, dynZ)
+	applyBodyExclusion(
+		ply, baseEyePos, baseEyeAng, baseFov * effFovScale,
+		CFG.offset_x, CFG.offset_y, CFG.offset_z, dynZ, adsLerp
+	)
 	local hitPos = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 
 	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
@@ -1509,13 +1557,17 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	end
 
 	local rawFov = (baseFov + (S.currentSpeedFOV + heartPulseFOV) * blend) * effFovScale
-	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 15, 130) or baseFov
+	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 1, 130) or baseFov
 	local targetZNear = math_Clamp(Lerp(blend, 3.0, CFG.znear), C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
 	if not noclip then
 		targetZNear = clampZNearToWorld(ply, activeWep, VIEW_DATA.origin, VIEW_DATA.angles, VIEW_DATA.fov, targetZNear)
 	end
-	VIEW_DATA.znear = targetZNear
+	VIEW_DATA.znear = isFiniteNumber(targetZNear) and targetZNear or 2.0
 	VIEW_DATA.drawviewer = S.drawBody
+
+	if IsValid(activeWep) and activeWep.ARC9 and trulyOutOfADS then
+		activeWep.FOV = VIEW_DATA.fov
+	end
 
 	return VIEW_DATA
 end)
@@ -1557,6 +1609,7 @@ hook.Add("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK", function(_, ply)
 end)
 
 hook.Add("PostPlayerDraw", "IC2_HideHeadPost", function(ply)
+	if render_GetRenderTarget() ~= nil then return end
 	if S.isHeadHiddenThisPass and ply == S.hiddenHeadPly then
 		restoreHeadPass(true)
 	end
@@ -1610,14 +1663,12 @@ hook.Add("Think", "IC2_Watchdog", function()
 	end
 end)
 
-hook.Add("ShutDown", "IC2_ShutDown", function()
+local function cleanupCameraAll()
 	restoreHeadPass(true)
 	detachBoneCallback()
 	stopAllSounds()
-end)
+end
+I.CameraCleanup = cleanupCameraAll
 
-hook.Add("OnReloaded", "IC2_OnReloaded", function()
-	restoreHeadPass(true)
-	detachBoneCallback()
-	stopAllSounds()
-end)
+hook.Add("ShutDown", "IC2_ShutDown", cleanupCameraAll)
+hook.Add("OnReloaded", "IC2_OnReloaded", cleanupCameraAll)

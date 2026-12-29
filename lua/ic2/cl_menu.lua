@@ -22,7 +22,7 @@ local LOCALES = {
 		Header = "Immersive Camera 2",
 		PresetGroup = "Quick Presets",
 		PresetComfort = "Comfort (Low Motion)",
-		PresetTactical = "Tactical (Ground Branch)",
+		PresetTactical = "Tactical (Balanced)",
 		PresetBodycam = "Bodycam (All Effects)",
 		BlacklistGroup = "Weapon Blacklist",
 		BlacklistNone = "No active weapon equipped.",
@@ -56,9 +56,9 @@ local LOCALES = {
 		LocalEnableDesc = "Toggle Immersive Camera 2 for yourself (console: ic2_toggle).",
 		ADSMode = "ADS Camera Mode",
 		ADSModeDesc = "Override how ADS behaves locally (use Custom ADS Offset to fix ArcCW side shift).",
-		ADSModeDefault = "Follow Server Setting",
-		ADSModeKeep = "Keep Immersive (Hip Offset)",
-		ADSModeOffset = "Immersive with ADS Offset",
+		ADSModeDefault = "Follow Server Setting (0)",
+		ADSModeKeep = "Keep Immersive / Hip Offset (1)",
+		ADSModeOffset = "Immersive with ADS Offset (2)",
 		Realism = "Head Orientation Delta",
 		RealismDesc = "Blend filtered head bone tilt over your aim. Disable to lock the horizon flat.",
 		HideHead = "Hide Player Head",
@@ -100,7 +100,7 @@ local LOCALES = {
 		WindRushDesc = "Dynamic wind rushing audio at high speeds or falling.",
 		TuningGroup = "Tuning & Offsets",
 		Smooth = "Head Tracking Response (1-20)",
-		SmoothDesc = "Controls head-bone & eye inertia only (1 = heavy, 20 = instant; not mouse look).",
+		SmoothDesc = "Controls head-bone & eye inertia only (1 = heavy, 20 = crisp; not mouse look).",
 		Transition = "Transition Speed (1-15)",
 		TransitionDesc = "How fast camera blends in/out and follows ADS.",
 		FovScale = "FOV Scale",
@@ -116,6 +116,7 @@ local LOCALES = {
 		ADSOffsetX = "ADS Offset X (Mode 2 only)",
 		ADSOffsetY = "ADS Offset Y (Mode 2 only)",
 		ADSOffsetZ = "ADS Offset Z (Mode 2 only)",
+		ADSOffsetDesc = "Applied along the aimed camera axis in Mode 2 only (body clearance relaxes in ADS).",
 		Reset = "Reset Client Settings",
 		ResetConfirm = "Reset all IC2 client settings to default values?",
 		Yes = "Yes",
@@ -127,20 +128,20 @@ local LOCALES = {
 		Header = "Immersive Camera 2",
 		PresetGroup = "Быстрые пресеты",
 		PresetComfort = "Комфорт (без укачивания)",
-		PresetTactical = "Тактика (Ground Branch)",
+		PresetTactical = "Тактика (баланс)",
 		PresetBodycam = "Бодикам (все эффекты)",
 		BlacklistGroup = "Чёрный список оружия",
 		BlacklistNone = "Оружие не выбрано.",
 		BlacklistAdd = "В чёрный список: ",
 		BlacklistRemove = "Убрать из чёрного списка: ",
 		ServerGroup = "Серверные настройки",
-		ServerHint = "Для изменения нужны одиночная игра, хост сервера, SuperAdmin или право CAMI.",
+		ServerHint = "Для изменения нужны одиночная игра, хост, SuperAdmin или CAMI IC2_Config.",
 		Global = "Включить глобально",
 		GlobalDesc = "Включает или выключает Immersive Camera 2 для всех игроков.",
 		ADS = "Отключать в прицеле (ADS)",
 		ADSDesc = "Возвращает обычную камеру в прицеле (ARC9, TacRP, ArcCW, TFA, CW2, MW, FAS2, арбалет).",
 		HandsOnly = "Только с руками / кулаками",
-		HandsOnlyDesc = "Включает камеру только, когда в руках кулаки, руки, ключи или unarmed SWEP.",
+		HandsOnlyDesc = "Включает камеру только когда в руках кулаки, руки, ключи или оружие без модели.",
 		HandsMaxMass = "Макс. масса пропа для рук (кг)",
 		HandsMaxMassDesc = "Максимальная масса пропа для IC2 Hands (для рэгдоллов предел 1.6x).",
 		HandsLoadout = "Выдавать IC2 Hands при спавне",
@@ -161,9 +162,9 @@ local LOCALES = {
 		LocalEnableDesc = "Локальный выключатель Immersive Camera 2 (консоль: ic2_toggle).",
 		ADSMode = "Режим камеры в прицеле (ADS)",
 		ADSModeDesc = "Локальное поведение в ADS (отдельный офсет помогает с ArcCW).",
-		ADSModeDefault = "По настройке сервера",
-		ADSModeKeep = "Оставлять камеру (офсет бедра)",
-		ADSModeOffset = "Отдельный ADS-офсет",
+		ADSModeDefault = "По настройке сервера (0)",
+		ADSModeKeep = "Оставлять камеру / бедро (1)",
+		ADSModeOffset = "Отдельный ADS-офсет (2)",
 		Realism = "Наклон от кости головы",
 		RealismDesc = "Накладывает сглаженный наклон головы. Выключите для строгого горизонта.",
 		HideHead = "Скрывать голову игрока",
@@ -184,7 +185,7 @@ local LOCALES = {
 		Intensity = "Общая интенсивность эффектов",
 		IntensityDesc = "Масштаб всех процедурных эффектов камеры (0 = выкл, 1 = норма).",
 		LandingDip = "Амортизация при приземлении",
-		LandingDipDesc = "Плавное проседание камеры при приземлении на землю.",
+		LandingDipDesc = "Плавное проседание камеры при приземлении.",
 		RollLean = "Крен при поворотах и стрейфе",
 		RollLeanDesc = "Наклон камеры при поворотах и боковом движении.",
 		Breathing = "Покачивание от дыхания",
@@ -205,7 +206,7 @@ local LOCALES = {
 		WindRushDesc = "Нарастающий шум ветра при падении и высокой скорости.",
 		TuningGroup = "Калибровка и смещения",
 		Smooth = "Отклик головы (1-20)",
-		SmoothDesc = "Только для инерции кости головы и глаз (1 = тяжелее, 20 = мгновенно; не мышь).",
+		SmoothDesc = "Только для инерции кости головы и глаз (1 = тяжелее, 20 = резко; не мышь).",
 		Transition = "Скорость перехода (1-15)",
 		TransitionDesc = "Скорость входа/выхода камеры и перехода в ADS.",
 		FovScale = "Масштаб FOV",
@@ -218,9 +219,10 @@ local LOCALES = {
 		OffsetYDesc = "Двигает камеру влево или вправо.",
 		OffsetZ = "Смещение Z (Вверх/Вниз, -1..6)",
 		OffsetZDesc = "Двигает камеру по высоте выше границы воротника.",
-		ADSOffsetX = "ADS Смещение X (только режим 2)",
-		ADSOffsetY = "ADS Смещение Y (только режим 2)",
-		ADSOffsetZ = "ADS Смещение Z (только режим 2)",
+		ADSOffsetX = "ADS смещение X (режим 2)",
+		ADSOffsetY = "ADS смещение Y (режим 2)",
+		ADSOffsetZ = "ADS смещение Z (режим 2)",
+		ADSOffsetDesc = "Работает по осям прицела только в режиме 2 (ограничения тела ослабляются в ADS).",
 		Reset = "Сбросить клиентские настройки",
 		ResetConfirm = "Сбросить все клиентские настройки IC2 к значениям по умолчанию?",
 		Yes = "Да",
@@ -472,7 +474,7 @@ local function addServerNumSlider(form, label, spec, decimals, state)
 		state.timers[timerName] = {name = spec.name, value = rounded}
 		timer.Create(timerName, isTyping and 0.45 or SLIDER_DEBOUNCE_DELAY, 1, function()
 			state.timers[timerName] = nil
-			if not canEditServerSettings() then return end
+			if shuttingDown or not canEditServerSettings() then return end
 			entry.ignoreSyncUntil = RealTime() + EDIT_SYNC_GRACE
 			I.SendServerConVar(spec.name, rounded)
 		end)
@@ -631,6 +633,12 @@ local function updateBlacklistButton(btn, L)
 		btn._ic2Class = nil
 		return
 	end
+	if I.IsWeaponHardBlacklisted and I.IsWeaponHardBlacklisted(wep) then
+		btn:SetText(L.BlacklistRemove .. class .. " (built-in)")
+		btn:SetEnabled(false)
+		btn._ic2Class = nil
+		return
+	end
 	btn._ic2Class = class
 	btn:SetEnabled(true)
 	if I.IsWeaponUserBlacklisted(class) then
@@ -669,7 +677,6 @@ local function populateIC2Panel(panel)
 		hintLabel = nil,
 		resetServerBtn = nil,
 		blacklistBtn = nil,
-		locale = L,
 	}
 	panel._IC2_State = state
 
@@ -813,12 +820,13 @@ local function populateIC2Panel(panel)
 		addClientSlider(tuneForm, L.ADSOffsetZ, "cl_immersive_cam_ads_offset_z", b.ads_offset_min, b.ads_offset_max, 1,
 			tonumber(d.cl_immersive_cam_ads_offset_z)),
 	}
+	tuneForm:ControlHelp(L.ADSOffsetDesc)
 	local adsModeCvar = GetConVar("cl_immersive_cam_ads_mode")
 	local function updateADSOffsetEnabled()
 		local enabled = adsModeCvar and adsModeCvar:GetInt() == 2 or false
 		for i = 1, #adsOffsetSliders do
 			if IsValid(adsOffsetSliders[i]) then
-				adsOffsetSliders[i]:SetEnabled(enabled)
+				setSliderEnabled(adsOffsetSliders[i], enabled)
 			end
 		end
 	end

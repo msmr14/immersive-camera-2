@@ -50,10 +50,9 @@ local CL_DEFAULTS = {
 local CL_PRESETS = {
 	comfort = {
 		realism = "0",
-		intensity = "0.5",
+		intensity = "0",
 		smooth = "18",
 		transition = "8",
-		znear = "2.0",
 		roll_lean = "0",
 		landing_dip = "0",
 		breathing = "0",
@@ -70,7 +69,6 @@ local CL_PRESETS = {
 		intensity = "0.75",
 		smooth = "14",
 		transition = "7",
-		znear = "2.0",
 		roll_lean = "0",
 		landing_dip = "1",
 		breathing = "1",
@@ -85,9 +83,8 @@ local CL_PRESETS = {
 	bodycam = {
 		realism = "1",
 		intensity = "1.0",
-		smooth = "8",
+		smooth = "12",
 		transition = "5",
-		znear = "2.0",
 		roll_lean = "1",
 		landing_dip = "1",
 		breathing = "1",
@@ -302,26 +299,56 @@ function IC2.IsWeaponBlacklisted(class)
 	return I.IsWeaponUserBlacklisted(class)
 end
 
-local function refreshClientConfig(force)
+local function readClampedFloat(cvar, minVal, maxVal, fallback, writeBack)
+	local raw = cvar:GetFloat()
+	local val = isFiniteNumber(raw) and math_Clamp(raw, minVal, maxVal) or fallback
+	if writeBack and (not isFiniteNumber(raw) or raw ~= val) then
+		cvar:SetFloat(val)
+	end
+	return val
+end
+
+local function readClampedInt(cvar, minVal, maxVal, fallback, writeBack)
+	local raw = cvar:GetInt()
+	local val = isFiniteNumber(raw) and math_Clamp(raw, minVal, maxVal) or fallback
+	if writeBack and (not isFiniteNumber(raw) or raw ~= val) then
+		cvar:SetInt(val)
+	end
+	return val
+end
+
+local function refreshClientConfig(force, writeBack)
 	if isBatching and not force then return end
 
 	CFG.enable = CL_CVARS.enable:GetBool()
-	CFG.ads_mode = math_Clamp(CL_CVARS.ads_mode:GetInt(), BOUNDS.ads_mode_min, BOUNDS.ads_mode_max)
-	CFG.ads_offset_x = math_Clamp(CL_CVARS.ads_offset_x:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
-	CFG.ads_offset_y = math_Clamp(CL_CVARS.ads_offset_y:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
-	CFG.ads_offset_z = math_Clamp(CL_CVARS.ads_offset_z:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
+	CFG.ads_mode = readClampedInt(CL_CVARS.ads_mode, BOUNDS.ads_mode_min, BOUNDS.ads_mode_max, 0, writeBack)
+	CFG.ads_offset_x = readClampedFloat(
+		CL_CVARS.ads_offset_x, BOUNDS.ads_offset_min, BOUNDS.ads_offset_max, 0, writeBack
+	)
+	CFG.ads_offset_y = readClampedFloat(
+		CL_CVARS.ads_offset_y, BOUNDS.ads_offset_min, BOUNDS.ads_offset_max, 0, writeBack
+	)
+	CFG.ads_offset_z = readClampedFloat(
+		CL_CVARS.ads_offset_z, BOUNDS.ads_offset_min, BOUNDS.ads_offset_max, 0, writeBack
+	)
 	CFG.realism = CL_CVARS.realism:GetBool()
-	CFG.intensity = math_Clamp(CL_CVARS.intensity:GetFloat(), BOUNDS.intensity_min, BOUNDS.intensity_max)
-	CFG.smooth = math_Clamp(CL_CVARS.smooth:GetFloat(), BOUNDS.smooth_min, BOUNDS.smooth_max)
-	CFG.transition = math_Clamp(CL_CVARS.transition:GetFloat(), BOUNDS.transition_min, BOUNDS.transition_max)
-	CFG.fov_scale = math_Clamp(CL_CVARS.fov_scale:GetFloat(), BOUNDS.fov_scale_min, BOUNDS.fov_scale_max)
-	CFG.offset_x = math_Clamp(CL_CVARS.offset_x:GetFloat(), BOUNDS.offset_x_min, BOUNDS.offset_x_max)
-	CFG.offset_y = math_Clamp(CL_CVARS.offset_y:GetFloat(), BOUNDS.offset_min, BOUNDS.offset_max)
-	CFG.offset_z = math_Clamp(CL_CVARS.offset_z:GetFloat(), BOUNDS.offset_z_min, BOUNDS.offset_z_max)
+	CFG.intensity = readClampedFloat(
+		CL_CVARS.intensity, BOUNDS.intensity_min, BOUNDS.intensity_max, 1.0, writeBack
+	)
+	CFG.smooth = readClampedFloat(CL_CVARS.smooth, BOUNDS.smooth_min, BOUNDS.smooth_max, 12, writeBack)
+	CFG.transition = readClampedFloat(
+		CL_CVARS.transition, BOUNDS.transition_min, BOUNDS.transition_max, 6, writeBack
+	)
+	CFG.fov_scale = readClampedFloat(
+		CL_CVARS.fov_scale, BOUNDS.fov_scale_min, BOUNDS.fov_scale_max, 1.0, writeBack
+	)
+	CFG.offset_x = readClampedFloat(CL_CVARS.offset_x, BOUNDS.offset_x_min, BOUNDS.offset_x_max, 0, writeBack)
+	CFG.offset_y = readClampedFloat(CL_CVARS.offset_y, BOUNDS.offset_min, BOUNDS.offset_max, 0, writeBack)
+	CFG.offset_z = readClampedFloat(CL_CVARS.offset_z, BOUNDS.offset_z_min, BOUNDS.offset_z_max, 0, writeBack)
 	CFG.draw_dot = CL_CVARS.draw_dot:GetBool()
-	CFG.dot_size = math_Clamp(CL_CVARS.dot_size:GetInt(), BOUNDS.dot_size_min, BOUNDS.dot_size_max)
-	CFG.dot_style = math_Clamp(CL_CVARS.dot_style:GetInt(), BOUNDS.dot_style_min, BOUNDS.dot_style_max)
-	CFG.znear = math_Clamp(CL_CVARS.znear:GetFloat(), BOUNDS.znear_min, BOUNDS.znear_max)
+	CFG.dot_size = readClampedInt(CL_CVARS.dot_size, BOUNDS.dot_size_min, BOUNDS.dot_size_max, 3, writeBack)
+	CFG.dot_style = readClampedInt(CL_CVARS.dot_style, BOUNDS.dot_style_min, BOUNDS.dot_style_max, 0, writeBack)
+	CFG.znear = readClampedFloat(CL_CVARS.znear, BOUNDS.znear_min, BOUNDS.znear_max, 2.0, writeBack)
 	CFG.hide_head = CL_CVARS.hide_head:GetBool()
 	CFG.hide_viewmodel = CL_CVARS.hide_viewmodel:GetBool()
 
@@ -340,7 +367,7 @@ end
 local function flushFlinchSub(force)
 	if not IsValid(LocalPlayer()) then return end
 
-	local enabled = CL_CVARS.flinch:GetBool()
+	local enabled = CL_CVARS.enable:GetBool() and CL_CVARS.flinch:GetBool()
 	if not force and lastSyncedFlinch == enabled then return end
 	lastSyncedFlinch = enabled
 	nextFlinchSyncAt = CurTime() + 0.3
@@ -461,7 +488,9 @@ hook.Add("ShutDown", "IC2_CfgTimersCleanup", function()
 end)
 
 loadUserBlacklist()
-refreshClientConfig(true)
+isBatching = true
+refreshClientConfig(true, true)
+isBatching = false
 
 for _, cvar in pairs(CL_CVARS) do
 	cvars.AddChangeCallback(cvar:GetName(), function()
@@ -474,6 +503,11 @@ cvars.AddChangeCallback("cl_immersive_cam_flinch", function()
 	syncFlinchSub(false)
 end, "IC2_FlinchSubSync")
 
+cvars.AddChangeCallback("cl_immersive_cam_enable", function()
+	if isBatching then return end
+	syncFlinchSub(false)
+end, "IC2_FlinchEnableSync")
+
 hook.Add("InitPostEntity", "IC2_FlinchSubInit", function()
 	syncFlinchSub(true)
 end)
@@ -485,7 +519,9 @@ hook.Add("OnReloaded", "IC2_FlinchSubReload", function()
 end)
 
 net.Receive(NET.FLINCH_RESYNC, function()
-	syncFlinchSub(true)
+	timer.Simple(math.Rand(0.1, 1.5), function()
+		syncFlinchSub(true)
+	end)
 end)
 
 concommand.Add("ic2_toggle", function()

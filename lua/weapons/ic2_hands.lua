@@ -152,17 +152,20 @@ end
 local function getTotalPhysicsMass(ent)
 	local total = 0
 	local count = ent:GetPhysicsObjectCount()
+	local validCount = 0
 	for i = 0, count - 1 do
 		local p = ent:GetPhysicsObjectNum(i)
 		if IsValid(p) then
 			local m = p:GetMass()
-			if isFiniteNum(m) and m > 0 then
-				total = total + m
+			if not isFiniteNum(m) or m <= 0 then
+				return math.huge
 			end
+			total = total + m
+			validCount = validCount + 1
 		end
 	end
 
-	return math_max(total, 1)
+	return validCount > 0 and total or math.huge
 end
 
 local function wakeSleepingPhysicsObjects(ent)
@@ -572,7 +575,9 @@ local function applyHeldColGroup(gEnt, selfWep, isRagdoll)
 	if isRagdoll then return end
 
 	local curCol = gEnt:GetCollisionGroup()
-	if curCol == COLLISION_GROUP_NONE or curCol == COLLISION_GROUP_INTERACTIVE then
+	if curCol == COLLISION_GROUP_NONE
+		or curCol == COLLISION_GROUP_INTERACTIVE
+		or curCol == COLLISION_GROUP_BREAKABLE_GLASS then
 		gEnt._IC2_SavedColGroup = curCol
 		gEnt:SetCollisionGroup(COLLISION_GROUP_WEAPON)
 	end
@@ -610,6 +615,21 @@ function SWEP:IsEligibleForPickup(ent, physBone)
 	local maxMass = getMaxCarryMass()
 	if isRagdoll then
 		if getTotalPhysicsMass(ent) > maxMass * RAGDOLL_MASS_MULT then return false end
+		local pCount = ent:GetPhysicsObjectCount()
+		for i = 0, pCount - 1 do
+			local p = ent:GetPhysicsObjectNum(i)
+			if IsValid(p) and (not p:IsMoveable() or not p:IsMotionEnabled()) then
+				return false
+			end
+		end
+		local rGroup = {}
+		local rCount, rComplete = collectConstrainedGroup(ent, rGroup)
+		if not rComplete then return false end
+		for i = 2, rCount do
+			if not isConstrainedMemberValid(ply, self, rGroup[i]) then
+				return false
+			end
+		end
 		return isEntityAllowedByProtection(ply, ent, true)
 	end
 
@@ -952,6 +972,7 @@ function SWEP:MaintainObjectPhysics()
 
 		local angDamp = 1 - math_exp(-12 * tickDt)
 		phys:AddAngleVelocity(phys:GetAngleVelocity() * -angDamp)
+		clampEntityVelocities(ent, 650)
 		return
 	end
 
@@ -1469,6 +1490,8 @@ if SERVER then
 				local invalid = not IsValid(ply)
 					or not ply:Alive()
 					or ply:InVehicle()
+					or IsValid(ply:GetDrivingEntity())
+					or ply:GetMoveType() == MOVETYPE_NOCLIP
 					or ply:IsFrozen()
 					or ply:GetObserverMode() ~= OBS_MODE_NONE
 					or (ply.isArrested and ply:isArrested())
@@ -1538,7 +1561,7 @@ if SERVER then
 
 		timer.Simple(0, function()
 			if not IsValid(ply) or not ply:Alive() then return end
-			if ply:Team() == TEAM_SPECTATOR or ply:IsFrozen() then return end
+			if ply:Team() == TEAM_SPECTATOR or ply:GetObserverMode() ~= OBS_MODE_NONE or ply:IsFrozen() then return end
 			if ply.isArrested and ply:isArrested() then return end
 			if not ply:HasWeapon(SWEP_CLASS) then
 				ply:Give(SWEP_CLASS)

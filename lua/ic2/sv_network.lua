@@ -36,14 +36,20 @@ local NON_DIR_DMG_MASK = bit.bor(
 
 local scratchYawAng = Angle(0, 0, 0)
 local nextCfgNet = {}
+local nextAnyCfgNet = {}
+local cfgReqSeq = {}
 local nextFlinchSubNet = {}
 local nextFlinchSend = {}
+local lastFlinchDmg = {}
 local flinchSubscribers = {}
 
 local function cleanupPlayer(ply)
 	nextCfgNet[ply] = nil
+	nextAnyCfgNet[ply] = nil
+	cfgReqSeq[ply] = nil
 	nextFlinchSubNet[ply] = nil
 	nextFlinchSend[ply] = nil
+	lastFlinchDmg[ply] = nil
 	flinchSubscribers[ply] = nil
 end
 
@@ -75,22 +81,24 @@ net.Receive(NET.SET_SV_CVAR, function(_, ply)
 	local name = net.ReadString()
 	if #name == 0 or #name > MAX_CVAR_NAME_LEN then return end
 
-	-- Rate-limit BEFORE async CAMI lookup to block non-admin packet floods
-	local now = CurTime()
-	local perPly = nextCfgNet[ply]
-	if not perPly then
-		perPly = {}
-		nextCfgNet[ply] = perPly
-	end
-	if (perPly[name] or 0) > now then return end
-	perPly[name] = now + CFG_COOLDOWN
-
 	local valType = net.ReadUInt(2)
 	local spec = SV_CVAR_BY_NAME[name]
 	if not spec or not spec.cvar then return end
 
 	local expectedType = SV_CVAR_TYPES[spec.type]
 	if valType ~= expectedType then return end
+
+	-- Rate-limit validated requests (global + per-name) BEFORE async CAMI lookup
+	local now = CurTime()
+	if (nextAnyCfgNet[ply] or 0) > now then return end
+	local perPly = nextCfgNet[ply]
+	if not perPly then
+		perPly = {}
+		nextCfgNet[ply] = perPly
+	end
+	if (perPly[name] or 0) > now then return end
+	nextAnyCfgNet[ply] = now + CFG_COOLDOWN
+	perPly[name] = now + CFG_COOLDOWN
 
 	local rawValue
 	if valType == SV_CVAR_TYPES.bool then
@@ -101,10 +109,19 @@ net.Receive(NET.SET_SV_CVAR, function(_, ply)
 		rawValue = net.ReadFloat()
 	end
 
+	local seqTbl = cfgReqSeq[ply]
+	if not seqTbl then
+		seqTbl = {}
+		cfgReqSeq[ply] = seqTbl
+	end
+	local seq = (seqTbl[name] or 0) + 1
+	seqTbl[name] = seq
+
 	checkAdminAccess(ply, function(hasAccess)
-		if hasAccess and IsValid(ply) then
-			applyServerConVarValue(valType, spec, rawValue)
-		end
+		if not hasAccess or not IsValid(ply) then return end
+		local curSeqTbl = cfgReqSeq[ply]
+		if not curSeqTbl or curSeqTbl[name] ~= seq then return end
+		applyServerConVarValue(valType, spec, rawValue)
 	end)
 end)
 
@@ -149,20 +166,32 @@ hook.Add("PostEntityTakeDamage", "IC2_DirectionalFlinch", function(ent, dmg, too
 	if not isFiniteNumber(amount) or amount < MIN_FLINCH_DAMAGE then return end
 
 	local now = CurTime()
-	if (nextFlinchSend[ent] or 0) > now then return end
+	local prevDmg = lastFlinchDmg[ent] or 0
+	local isMuchStronger = amount >= 15 and amount >= prevDmg * 2
+	if (nextFlinchSend[ent] or 0) > now and not isMuchStronger then return end
 	nextFlinchSend[ent] = now + FLINCH_SEND_COOLDOWN
+	lastFlinchDmg[ent] = amount
 
 	local dirFwd, dirRight = 0, 0
 	if bit_band(dmg:GetDamageType(), NON_DIR_DMG_MASK) == 0 then
 		local sourcePos = resolveDamageSourcePos(ent, dmg)
-		if sourcePos and not sourcePos:IsZero() then
+		if sourcePos
+			and isFiniteNumber(sourcePos.x)
+			and isFiniteNumber(sourcePos.y)
+			and isFiniteNumber(sourcePos.z)
+			and not sourcePos:IsZero() then
 			local delta = sourcePos - ent:EyePos()
 			delta.z = 0
-			if delta:LengthSqr() > 1 then
+			local lenSqr = delta:LengthSqr()
+			if isFiniteNumber(lenSqr) and lenSqr > 1 then
 				delta:Normalize()
 				scratchYawAng.y = ent:EyeAngles().y
-				dirFwd = delta:Dot(scratchYawAng:Forward())
-				dirRight = delta:Dot(scratchYawAng:Right())
+				local f = delta:Dot(scratchYawAng:Forward())
+				local r = delta:Dot(scratchYawAng:Right())
+				if isFiniteNumber(f) and isFiniteNumber(r) then
+					dirFwd = f
+					dirRight = r
+				end
 			end
 		end
 	end

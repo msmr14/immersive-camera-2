@@ -27,8 +27,9 @@ local MAT_GRAD_U = Material("vgui/gradient-u")
 local MAT_GRAD_D = Material("vgui/gradient-d")
 
 local CROSSHAIR_RANGE = 10000
-local DOT_DIST_SMOOTH_RATE = 28
-local MIN_CAM_WEIGHT = 0.25
+local DOT_DIST_SMOOTH_RATE = 45
+local DOT_DIST_SNAP_THRESHOLD = 40
+local MIN_CAM_WEIGHT = 0.05
 local DOT_SEGMENTS = 16
 local DOT_COS = {}
 local DOT_SIN = {}
@@ -83,6 +84,7 @@ local traceCrosshair = {
 
 hook.Add("HUDShouldDraw", "IC2_HideCrosshair", function(name)
 	if name ~= "CHudCrosshair" then return end
+	if not I.IsActiveThisFrame then return end
 	local ply = LocalPlayer()
 	if not IsValid(ply) or not ply:Alive() then return end
 	if I.IsActiveThisFrame() and I.S.drawBody and I.S.camWeight >= MIN_CAM_WEIGHT and I.CFG.draw_dot then
@@ -97,6 +99,7 @@ local function drawHeartbeatVignette(s)
 
 	local edgeW = math_floor(screenW * (0.14 + 0.06 * pulseAmt))
 	local edgeH = math_floor(screenH * (0.16 + 0.07 * pulseAmt))
+	local midW = math_max(0, screenW - edgeW * 2)
 
 	surface_SetDrawColor(95, 6, 8, alpha)
 
@@ -107,10 +110,10 @@ local function drawHeartbeatVignette(s)
 	surface_DrawTexturedRect(screenW - edgeW, 0, edgeW, screenH)
 
 	surface_SetMaterial(MAT_GRAD_U)
-	surface_DrawTexturedRect(0, 0, screenW, edgeH)
+	surface_DrawTexturedRect(edgeW, 0, midW, edgeH)
 
 	surface_SetMaterial(MAT_GRAD_D)
-	surface_DrawTexturedRect(0, screenH - edgeH, screenW, edgeH)
+	surface_DrawTexturedRect(edgeW, screenH - edgeH, midW, edgeH)
 end
 
 local function drawAimDot(ply, s, cfg)
@@ -152,10 +155,10 @@ local function drawAimDot(ply, s, cfg)
 		crosshairFilter[i] = nil
 	end
 
-	-- Smooth only trace distance so mouse aim stays 1:1 while surface edges glide without snapping
-	local minDist = math_max(20, cfg.znear + 6)
+	-- Snap across depth edges so bullet hit point never lags behind rapid flicks
+	local minDist = 20
 	local rawDist = CROSSHAIR_RANGE
-	if crosshairTraceOut.Hit and crosshairTraceOut.HitPos then
+	if not crosshairTraceOut.StartSolid and crosshairTraceOut.Hit and crosshairTraceOut.HitPos then
 		rawDist = math_max(minDist, crosshairTraceOut.HitPos:Distance(shootPos))
 	end
 
@@ -163,6 +166,7 @@ local function drawAimDot(ply, s, cfg)
 	local needReset = (curFrame - lastDotFrame) > 2
 		or activeWep ~= lastDotWep
 		or shootPos:DistToSqr(lastDotPos) > 10000
+		or math.abs(rawDist - smoothDotDist) > DOT_DIST_SNAP_THRESHOLD
 	lastDotFrame = curFrame
 	lastDotWep = activeWep
 	lastDotPos:Set(shootPos)
@@ -187,15 +191,16 @@ local function drawAimDot(ply, s, cfg)
 		return
 	end
 
-	local rInner = math_max(1, cfg.dot_size * 0.65)
-	local rOuter = rInner + 1.25
+	local resScale = math_max(screenH, 1) / 1080
+	local rInner = math_max(1, cfg.dot_size * 0.5 * resScale)
+	local rOuter = rInner + math_max(1, 1.2 * resScale)
 	if scr.x < -rOuter or scr.x > screenW + rOuter or scr.y < -rOuter or scr.y > screenH + rOuter then
 		return
 	end
 
 	local x = math_floor(scr.x + 0.5)
 	local y = math_floor(scr.y + 0.5)
-	local alpha = math_floor(195 * math_Clamp(s.camWeight, 0, 1))
+	local alpha = math_floor(195 * math_Clamp((s.camWeight - MIN_CAM_WEIGHT) / 0.35, 0, 1))
 	local col = DOT_COLORS[cfg.dot_style] or DOT_COLORS[0]
 
 	for i = 1, DOT_SEGMENTS do
