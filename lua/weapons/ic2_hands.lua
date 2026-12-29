@@ -1,65 +1,23 @@
 AddCSLuaFile()
 
---------------------------------------------------------------------------------
--- ConVars & Configuration
---------------------------------------------------------------------------------
-
-local SV_CVAR_FLAGS = SERVER and {FCVAR_REPLICATED, FCVAR_ARCHIVE, FCVAR_NOTIFY} or {FCVAR_REPLICATED}
-
-local function ResolveSharedConVar(key, name, defaultVal, helpText, minVal, maxVal)
+local function getSharedConVar(key, name)
 	local internal = IC2 and IC2._I
-	if istable(internal) then
-		local entry = istable(internal.SV_CVARS) and internal.SV_CVARS[key]
-			or (istable(internal.SV_CVAR_BY_NAME) and internal.SV_CVAR_BY_NAME[name])
-		if entry then
-			local cv = istable(entry) and entry.cvar or entry
-			if cv and cv.GetFloat then
-				return cv
-			end
+	if istable(internal) and istable(internal.SV_CVARS) then
+		local spec = internal.SV_CVARS[key]
+		if istable(spec) and spec.cvar then
+			return spec.cvar
 		end
 	end
 
-	local existing = GetConVar(name)
-	if existing then
-		return existing
-	end
-
-	return CreateConVar(name, defaultVal, SV_CVAR_FLAGS, helpText, minVal, maxVal)
+	return GetConVar(name)
 end
 
-local CV_MAX_MASS = ResolveSharedConVar(
-	"hands_max_mass",
-	"sv_ic2_hands_max_mass",
-	"150",
-	"Maximum prop mass (kg) players can carry with IC2 Hands",
-	10,
-	500
-)
-local CV_LOADOUT = ResolveSharedConVar(
-	"hands_loadout",
-	"sv_ic2_hands_loadout",
-	"1",
-	"Auto-give IC2 Hands on spawn (0 = Off, 1 = Sandbox only, 2 = All gamemodes)",
-	0,
-	2
-)
-local CV_ALLOW_PUSH = ResolveSharedConVar(
-	"hands_allow_push",
-	"sv_ic2_hands_allow_push",
-	"1",
-	"Allow shoving players with Shift + Primary Attack using IC2 Hands"
-)
-local CV_DOOR_KICK = ResolveSharedConVar(
-	"hands_door_kick",
-	"sv_ic2_hands_door_kick",
-	"1",
-	"Allow kicking closed doors open with IC2 Hands"
-)
+local CV_MAX_MASS = getSharedConVar("hands_max_mass", "sv_ic2_hands_max_mass")
+local CV_LOADOUT = getSharedConVar("hands_loadout", "sv_ic2_hands_loadout")
+local CV_ALLOW_PUSH = getSharedConVar("hands_allow_push", "sv_ic2_hands_allow_push")
+local CV_ALLOW_COMBAT = getSharedConVar("hands_allow_combat", "sv_ic2_hands_allow_combat")
+local CV_DOOR_KICK = getSharedConVar("hands_door_kick", "sv_ic2_hands_door_kick")
 local CV_PUSH_SCALE = GetConVar("phys_pushscale")
-
---------------------------------------------------------------------------------
--- Localized Engine Functions & Constants
---------------------------------------------------------------------------------
 
 local CurTime = CurTime
 local FrameTime = FrameTime
@@ -69,44 +27,53 @@ local Vector = Vector
 local DamageInfo = DamageInfo
 local SuppressHostEvents = SuppressHostEvents
 local IsFirstTimePredicted = IsFirstTimePredicted
+local ErrorNoHalt = ErrorNoHalt
 local istable = istable
 local pairs = pairs
+local pcall = pcall
 
 local bit_band = bit.band
+local math_abs = math.abs
 local math_random = math.random
 local math_floor = math.floor
 local math_max = math.max
 local math_min = math.min
-local math_sin = math.sin
-local math_cos = math.cos
 local math_exp = math.exp
 local math_Clamp = math.Clamp
+local math_Round = math.Round
 
 local util_TraceLine = util.TraceLine
 local util_TraceHull = util.TraceHull
 local util_SharedRandom = util.SharedRandom
 local engine_TickInterval = engine.TickInterval
 
-local SWEP_CLASS = ((SWEP and SWEP.Folder and string.match(SWEP.Folder, "([^/\\]+)$")) or "ic2_hands"):gsub("%.lua$", "")
+local SWEP_CLASS = "ic2_hands"
 
 local ATTACK_LEFT = 0
 local ATTACK_RIGHT = 1
 local ATTACK_UPPERCUT = 2
 
+local DEFAULT_MAX_MASS = 150
 local MAX_RELEASE_SPEED = 240
 local MAX_TOSS_SPEED = 280
+local MAX_SHOVE_SPEED = 280
+local MAX_CONSTRAINED_ENTITIES = 16
+local MASS_RECHECK_INTERVAL = 0.25
+local MASS_SYNC_EPSILON = 0.1
+local RAGDOLL_MASS_MULT = 1.6
 local TOSS_SAFE_SPEED_SQR = 180 * 180
 local TOSS_MIN_DURATION = 0.25
 local COL_EXPAND_MARGIN = 4
-local COL_RESTORE_INTERVAL = 0.1
-local COL_RESTORE_MAX_ATTEMPTS = 50
+local COL_RESTORE_FAST_INTERVAL = 0.1
+local COL_RESTORE_BACKOFF_INTERVAL = 0.5
+local COL_RESTORE_BACKOFF_AFTER = 20
 
 local SF_FUNC_DOOR_USE_OPENS = 256
 local SF_DOOR_START_LOCKED = 2048
 local SF_PROP_DOOR_IGNORE_USE = 32768
 
-local BOUNDS_MIN = Vector(-10, -10, -8)
-local BOUNDS_MAX = Vector(10, 10, 8)
+local BOUNDS_MIN = Vector(-6, -6, -6)
+local BOUNDS_MAX = Vector(6, 6, 6)
 local TRACE_RAY_OUT = {}
 local TRACE_BOX_OUT = {}
 local TRACE_RAY = {mask = MASK_SHOT_HULL, output = TRACE_RAY_OUT}
@@ -140,7 +107,6 @@ local FLESH_MATERIALS = {
 	[MAT_BLOODYFLESH] = true,
 }
 
--- 100% Verified Base HL2 / GMod One-Shot Sounds
 local SOUND_SWING = Sound("WeaponFrag.Throw")
 local SOUND_STRIKE = Sound("Flesh.ImpactHard")
 local SOUND_DOOR_LOCKED = Sound("doors/door_locked2.wav")
@@ -160,20 +126,83 @@ local SOUND_HEAVY_LIFT = {
 	Sound("physics/body/body_medium_impact_soft3.wav"),
 }
 
-local ACTIVE_CARRY = SERVER and {} or nil
+local activeCarry = nil
+if SERVER then
+	IC2 = IC2 or {}
+	IC2._I = IC2._I or {}
+	activeCarry = IC2._I._ActiveCarry or {}
+	IC2._I._ActiveCarry = activeCarry
+end
 
-local function SharedRandInt(key, minVal, maxVal, seed)
+local function isFiniteNum(v)
+	return isnumber(v) and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function getMaxCarryMass()
+	local val = CV_MAX_MASS and CV_MAX_MASS:GetFloat() or DEFAULT_MAX_MASS
+	if not isFiniteNum(val) then return DEFAULT_MAX_MASS end
+
+	return math_Clamp(val, 10, 500)
+end
+
+local function sharedRandInt(key, minVal, maxVal, seed)
 	return math_Clamp(math_floor(util_SharedRandom(key, minVal, maxVal + 1, seed or 0)), minVal, maxVal)
 end
 
---------------------------------------------------------------------------------
--- SWEP Metadata & Configurable Properties
---------------------------------------------------------------------------------
+local function getTotalPhysicsMass(ent)
+	local total = 0
+	local count = ent:GetPhysicsObjectCount()
+	for i = 0, count - 1 do
+		local p = ent:GetPhysicsObjectNum(i)
+		if IsValid(p) then
+			local m = p:GetMass()
+			if isFiniteNum(m) and m > 0 then
+				total = total + m
+			end
+		end
+	end
+
+	return math_max(total, 1)
+end
+
+local function wakeSleepingPhysicsObjects(ent)
+	local count = ent:GetPhysicsObjectCount()
+	for i = 0, count - 1 do
+		local p = ent:GetPhysicsObjectNum(i)
+		if IsValid(p) and p:IsAsleep() then
+			p:Wake()
+		end
+	end
+end
+
+local function collectConstrainedGroup(rootEnt, outList)
+	local count = 1
+	outList[1] = rootEnt
+
+	if not SERVER or not constraint.HasConstraints(rootEnt) then
+		return count, true
+	end
+
+	local linked = constraint.GetAllConstrainedEntities(rootEnt)
+	if not linked then return count, true end
+
+	for ent in pairs(linked) do
+		if ent ~= rootEnt and IsValid(ent) then
+			if count >= MAX_CONSTRAINED_ENTITIES then
+				return count, false
+			end
+			count = count + 1
+			outList[count] = ent
+		end
+	end
+
+	return count, true
+end
 
 SWEP.PrintName = "Hands"
 SWEP.Author = "Immersive Camera 2"
-SWEP.Instructions = "LMB: Drag / Point (Handshake) / Left Punch | Shift+LMB: Shove | RMB: Knock / Toss / Right Punch | R: Combat Mode"
-SWEP.Category = "Other"
+SWEP.Instructions = "LMB: Drag / Point | Shift+LMB: Shove | RMB: Knock / Toss | R: Combat Mode"
+SWEP.Category = "Immersive Camera 2"
 SWEP.Spawnable = true
 SWEP.AdminOnly = false
 
@@ -191,7 +220,6 @@ SWEP.SwayScale = 2.0
 SWEP.BobScale = 2.0
 SWEP.IconOverride = "entities/weapon_fists.png"
 
--- Interop flags for Immersive Camera 2 & RP frameworks
 SWEP.IsIC2Hands = true
 SWEP.IC2_DisableADSCheck = true
 SWEP.IsAlwaysRaised = true
@@ -228,10 +256,6 @@ SWEP.FatiguePenalty = 0.22
 SWEP.HitDamage = {8, 12}
 SWEP.ComboDamage = {14, 24}
 
---------------------------------------------------------------------------------
--- DataTables (100% Networked & Predicted State)
---------------------------------------------------------------------------------
-
 function SWEP:SetupDataTables()
 	self:NetworkVar("Float", 0, "IdleTimestamp")
 	self:NetworkVar("Float", 1, "MeleeTimestamp")
@@ -248,10 +272,6 @@ function SWEP:SetupDataTables()
 	self:NetworkVar("Entity", 0, "CarriedEntity")
 end
 
---------------------------------------------------------------------------------
--- Lifecycle
---------------------------------------------------------------------------------
-
 function SWEP:Initialize()
 	self:SetHoldType(self.HoldType)
 	self:SetCombatState(false)
@@ -266,6 +286,22 @@ function SWEP:Initialize()
 	self:SetCarriedMass(0)
 end
 
+function SWEP:PlayVMSequence(seqName)
+	local ply = self:GetOwner()
+	if not IsValid(ply) then return end
+
+	local vm = ply:GetViewModel()
+	if not IsValid(vm) then return end
+
+	local seq = vm:LookupSequence(seqName)
+	if not seq or seq < 0 then return end
+
+	vm:SendViewModelMatchingSequence(seq)
+	local rate = vm:GetPlaybackRate()
+	if rate <= 0 then rate = 1 end
+	self:SetIdleTimestamp(CurTime() + vm:SequenceDuration(seq) / rate)
+end
+
 function SWEP:Deploy()
 	self:SetMeleeTimestamp(0)
 	self:SetComboStreak(0)
@@ -274,21 +310,14 @@ function SWEP:Deploy()
 	local now = CurTime()
 	self:SetNextPrimaryFire(now + 0.15)
 	self:SetNextSecondaryFire(now + 0.15)
-
 	self:SyncHoldType()
 
 	local ply = self:GetOwner()
 	if IsValid(ply) then
 		local vm = ply:GetViewModel()
-		if IsValid(vm) then
-			vm:SetPlaybackRate(1)
-			if self:GetCombatState() then
-				local seq = vm:LookupSequence("fists_draw")
-				if seq and seq >= 0 then
-					vm:SendViewModelMatchingSequence(seq)
-					self:QueueNextIdle()
-				end
-			end
+		if IsValid(vm) then vm:SetPlaybackRate(1) end
+		if self:GetCombatState() then
+			self:PlayVMSequence("fists_draw")
 		end
 	end
 
@@ -308,23 +337,16 @@ end
 function SWEP:OnRemove()
 	if SERVER then
 		self:ReleaseObject(false)
-		ACTIVE_CARRY[self] = nil
+		activeCarry[self] = nil
 	end
 end
 
 function SWEP:OwnerChanged()
 	if SERVER then
+		self:SetMeleeTimestamp(0)
 		self:ReleaseObject(false)
 	end
 end
-
---------------------------------------------------------------------------------
--- HoldType Animations (Original + DBG RP Style)
---   Idle passive       -> "normal"
---   Hold LMB (air/RP)  -> "pistol" (reach out hand / handshake / point)
---   Drag prop/ragdoll  -> "magic"  ("pistol" if inside vehicle)
---   Combat stance (R)  -> "fist"
---------------------------------------------------------------------------------
 
 function SWEP:SetGripSafe(grip)
 	if self:GetHoldType() ~= grip then
@@ -333,19 +355,14 @@ function SWEP:SetGripSafe(grip)
 end
 
 function SWEP:SyncHoldType()
-	local ply = self:GetOwner()
-
 	if self:GetCombatState() then
 		self:SetGripSafe("fist")
 		return
 	end
 
+	local ply = self:GetOwner()
 	if IsValid(self:GetCarriedEntity()) then
-		if IsValid(ply) and ply:InVehicle() then
-			self:SetGripSafe("pistol")
-		else
-			self:SetGripSafe("magic")
-		end
+		self:SetGripSafe((IsValid(ply) and ply:InVehicle()) and "pistol" or "magic")
 		return
 	end
 
@@ -355,17 +372,6 @@ function SWEP:SyncHoldType()
 	end
 
 	self:SetGripSafe("normal")
-end
-
-function SWEP:QueueNextIdle()
-	local ply = self:GetOwner()
-	if not IsValid(ply) then return end
-	local vm = ply:GetViewModel()
-	if not IsValid(vm) then return end
-
-	local rate = vm:GetPlaybackRate()
-	if rate <= 0 then rate = 1 end
-	self:SetIdleTimestamp(CurTime() + vm:SequenceDuration() / rate)
 end
 
 function SWEP:Reload()
@@ -388,26 +394,12 @@ function SWEP:Reload()
 	self:SyncHoldType()
 
 	if toggled then
-		local ply = self:GetOwner()
-		if IsValid(ply) then
-			local vm = ply:GetViewModel()
-			if IsValid(vm) then
-				local seq = vm:LookupSequence("fists_draw")
-				if seq and seq >= 0 then
-					vm:SendViewModelMatchingSequence(seq)
-					self:QueueNextIdle()
-				end
-			end
-		end
+		self:PlayVMSequence("fists_draw")
 	end
 end
 
---------------------------------------------------------------------------------
--- Safe Collision Restoration (Zero Prop-Kill, Zero Stuck Players)
---------------------------------------------------------------------------------
-
 if SERVER then
-	local function IsAnyPlayerIntersecting(ent)
+	local function isAnyPlayerIntersecting(ent)
 		local entMins, entMaxs = ent:WorldSpaceAABB()
 		local eMinX = entMins.x - COL_EXPAND_MARGIN
 		local eMinY = entMins.y - COL_EXPAND_MARGIN
@@ -426,9 +418,9 @@ if SERVER then
 					pMins, pMaxs = ply:GetHull()
 				end
 
-				local overlapX = (plyPos.x + pMaxs.x >= eMinX) and (plyPos.x + pMins.x <= eMaxX)
-				local overlapY = (plyPos.y + pMaxs.y >= eMinY) and (plyPos.y + pMins.y <= eMaxY)
-				local overlapZ = (plyPos.z + pMaxs.z >= eMinZ) and (plyPos.z + pMins.z <= eMaxZ)
+				local overlapX = plyPos.x + pMaxs.x >= eMinX and plyPos.x + pMins.x <= eMaxX
+				local overlapY = plyPos.y + pMaxs.y >= eMinY and plyPos.y + pMins.y <= eMaxY
+				local overlapZ = plyPos.z + pMaxs.z >= eMinZ and plyPos.z + pMins.z <= eMaxZ
 				if overlapX and overlapY and overlapZ then
 					return true
 				end
@@ -438,22 +430,46 @@ if SERVER then
 		return false
 	end
 
-	local function IsPropMovingFast(ent)
+	local function isPropMovingFast(ent)
 		local phys = ent:GetPhysicsObject()
-		if IsValid(phys) and phys:GetVelocity():LengthSqr() > TOSS_SAFE_SPEED_SQR then
-			return true
-		end
-
-		return false
+		return IsValid(phys) and phys:GetVelocity():LengthSqr() > TOSS_SAFE_SPEED_SQR
 	end
 
-	local function RestoreCollisionSafe(ent, isToss)
+	local function scheduleCollisionRestore(ent, timerID, isToss, releaseTime, attempts, slowMode)
+		local interval = slowMode and COL_RESTORE_BACKOFF_INTERVAL or COL_RESTORE_FAST_INTERVAL
+		timer.Create(timerID, interval, 1, function()
+			if not IsValid(ent) or ent._IC2_SavedColGroup == nil then return end
+			if ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy) then return end
+
+			local nextAttempts = attempts + 1
+			local blocked = false
+			if isToss and ((CurTime() - releaseTime) < TOSS_MIN_DURATION or isPropMovingFast(ent)) then
+				blocked = true
+			end
+			if not blocked and isAnyPlayerIntersecting(ent) then
+				blocked = true
+			end
+
+			if blocked then
+				local useSlow = nextAttempts >= COL_RESTORE_BACKOFF_AFTER
+				scheduleCollisionRestore(ent, timerID, isToss, releaseTime, nextAttempts, useSlow)
+				return
+			end
+
+			if ent:GetCollisionGroup() == COLLISION_GROUP_WEAPON then
+				ent:SetCollisionGroup(ent._IC2_SavedColGroup)
+			end
+			ent._IC2_SavedColGroup = nil
+		end)
+	end
+
+	local function restoreCollisionSafe(ent, isToss)
 		if not IsValid(ent) then return end
 		local saved = ent._IC2_SavedColGroup
 		if saved == nil then return end
 		if ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy) then return end
 
-		if not isToss and not IsAnyPlayerIntersecting(ent) then
+		if not isToss and not isAnyPlayerIntersecting(ent) then
 			if ent:GetCollisionGroup() == COLLISION_GROUP_WEAPON then
 				ent:SetCollisionGroup(saved)
 			end
@@ -462,94 +478,104 @@ if SERVER then
 		end
 
 		local timerID = "IC2Hands_ColRestore_" .. ent:EntIndex()
-		local releaseTime = CurTime()
-		local attempts = 0
-
-		-- Delay restore while a player intersects or a tossed prop is fast, up to the attempt cap
-		timer.Create(timerID, COL_RESTORE_INTERVAL, 0, function()
-			if not IsValid(ent) or ent._IC2_SavedColGroup == nil or (ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy)) then
-				timer.Remove(timerID)
-				return
-			end
-
-			attempts = attempts + 1
-			local exhausted = attempts >= COL_RESTORE_MAX_ATTEMPTS
-			local blocked = false
-			if isToss and not exhausted then
-				blocked = (CurTime() - releaseTime) < TOSS_MIN_DURATION or IsPropMovingFast(ent)
-			end
-			if not blocked and not exhausted and IsAnyPlayerIntersecting(ent) then
-				blocked = true
-			end
-			if blocked then return end
-
-			if ent:GetCollisionGroup() == COLLISION_GROUP_WEAPON then
-				ent:SetCollisionGroup(ent._IC2_SavedColGroup)
-			end
-			ent._IC2_SavedColGroup = nil
-			timer.Remove(timerID)
-		end)
+		scheduleCollisionRestore(ent, timerID, isToss, CurTime(), 0, false)
 	end
 
-	SWEP._RestoreCollisionSafe = RestoreCollisionSafe
+	SWEP._RestoreCollisionSafe = restoreCollisionSafe
 end
 
---------------------------------------------------------------------------------
--- Prop Protection, Anti-Prop-Fly & Pickup Validation
---------------------------------------------------------------------------------
-
-local function GetRagdollTotalMass(ent)
-	local total = 0
-	local count = ent:GetPhysicsObjectCount()
-	for i = 0, count - 1 do
-		local p = ent:GetPhysicsObjectNum(i)
-		if IsValid(p) then
-			total = total + p:GetMass()
-		end
-	end
-
-	return math_max(total, 1)
-end
-
-local function WakeAllPhysicsObjects(ent)
-	local count = ent:GetPhysicsObjectCount()
-	for i = 0, count - 1 do
-		local p = ent:GetPhysicsObjectNum(i)
-		if IsValid(p) then
-			p:Wake()
-		end
-	end
-end
-
-function SWEP:IsStandingOnEntity(ply, ent)
+function SWEP:IsStandingOnEntity(ply, ent, cachedGroup, cachedCount)
 	local ground = ply:GetGroundEntity()
-	if ground == ent then
-		return true
-	end
+	if ground == ent then return true end
+	if ent:GetClass() == "prop_ragdoll" then return false end
 
-	-- Ragdolls lie flat on the floor next to your feet; never false-positive on their AABB
-	if ent:GetClass() == "prop_ragdoll" then
-		return false
-	end
-
-	-- Block welded multi-prop surf/fly chains
-	if SERVER and IsValid(ground) and not ground:IsWorld() and constraint.HasConstraints(ent) then
-		local linked = constraint.GetAllConstrainedEntities(ent)
-		if linked and linked[ground] then
-			return true
+	if SERVER and IsValid(ground) and not ground:IsWorld() then
+		if cachedGroup then
+			for i = 1, cachedCount do
+				if cachedGroup[i] == ground then return true end
+			end
+		elseif constraint.HasConstraints(ent) then
+			local linked = constraint.GetAllConstrainedEntities(ent)
+			if linked and linked[ground] then return true end
 		end
 	end
 
-	-- Reject grabbing solid props directly underneath the player's feet
 	local entMins, entMaxs = ent:WorldSpaceAABB()
 	local plyPos = ply:GetPos()
 	local plyMins, plyMaxs = ply:OBBMins(), ply:OBBMaxs()
 
-	local withinX = (plyPos.x + plyMaxs.x >= entMins.x - 4) and (plyPos.x + plyMins.x <= entMaxs.x + 4)
-	local withinY = (plyPos.y + plyMaxs.y >= entMins.y - 4) and (plyPos.y + plyMins.y <= entMaxs.y + 4)
-	local underFeet = (plyPos.z >= entMaxs.z - 6) and (plyPos.z <= entMaxs.z + 14)
+	local withinX = plyPos.x + plyMaxs.x >= entMins.x - 4 and plyPos.x + plyMins.x <= entMaxs.x + 4
+	local withinY = plyPos.y + plyMaxs.y >= entMins.y - 4 and plyPos.y + plyMins.y <= entMaxs.y + 4
+	local underFeet = plyPos.z >= entMaxs.z - 6 and plyPos.z <= entMaxs.z + 14
 
 	return withinX and withinY and underFeet
+end
+
+local function isEntityAllowedByProtection(ply, ent, isRagdoll)
+	if ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy) then
+		return false
+	end
+
+	if isRagdoll then
+		if ent.CPPICanPhysgun and not ent:CPPICanPhysgun(ply) then return false end
+		return hook.Run("PhysgunPickup", ply, ent) ~= false
+	end
+
+	if ent.CPPICanPickup and not ent:CPPICanPickup(ply) then return false end
+	if hook.Run("AllowPlayerPickup", ply, ent) == false then return false end
+	if not ent.CPPICanPickup and ent.CPPICanPhysgun and not ent:CPPICanPhysgun(ply) then
+		return false
+	end
+
+	return true
+end
+
+local function isConstrainedMemberValid(ply, selfWep, gEnt)
+	local gClass = gEnt:GetClass()
+	if not VALID_OBJECT_CLASSES[gClass] or gClass == "prop_ragdoll" then
+		return false
+	end
+	if DO_NOT_DRAG_CLASSES[gClass] then return false end
+	if gEnt:GetMoveType() ~= MOVETYPE_VPHYSICS or gEnt:IsFlagSet(FL_DONTTOUCH) then
+		return false
+	end
+	if SERVER and gEnt:IsPlayerHolding() then return false end
+
+	local holder = gEnt._IC2_HeldBy
+	if holder and IsValid(holder) and holder ~= selfWep then return false end
+	local gPhys = gEnt:GetPhysicsObject()
+	if not IsValid(gPhys) or not gPhys:IsMoveable() or not gPhys:IsMotionEnabled() then
+		return false
+	end
+	if not isFiniteNum(gPhys:GetMass()) then return false end
+
+	return isEntityAllowedByProtection(ply, gEnt, false)
+end
+
+local function clampEntityVelocities(ent, maxSpeed)
+	local count = ent:GetPhysicsObjectCount()
+	for i = 0, count - 1 do
+		local p = ent:GetPhysicsObjectNum(i)
+		if IsValid(p) then
+			local v = p:GetVelocity()
+			local spd = v:Length()
+			if spd > maxSpeed then
+				p:SetVelocity(v * (maxSpeed / spd))
+			end
+		end
+	end
+end
+
+local function applyHeldColGroup(gEnt, selfWep, isRagdoll)
+	gEnt._IC2_HeldBy = selfWep
+	timer.Remove("IC2Hands_ColRestore_" .. gEnt:EntIndex())
+	if isRagdoll then return end
+
+	local curCol = gEnt:GetCollisionGroup()
+	if curCol == COLLISION_GROUP_NONE or curCol == COLLISION_GROUP_INTERACTIVE then
+		gEnt._IC2_SavedColGroup = curCol
+		gEnt:SetCollisionGroup(COLLISION_GROUP_WEAPON)
+	end
 end
 
 function SWEP:IsEligibleForPickup(ent, physBone)
@@ -557,170 +583,160 @@ function SWEP:IsEligibleForPickup(ent, physBone)
 	if ent:IsWorld() or ent:IsPlayer() or ent:IsNPC() or ent:IsNextBot() or ent:IsVehicle() or ent:IsWeapon() then
 		return false
 	end
-	if ent:IsConstraint() or ent:IsFlagSet(FL_DONTTOUCH) or ent:IsPlayerHolding() then
-		return false
-	end
-	if ent:GetMoveType() ~= MOVETYPE_VPHYSICS then
-		return false
-	end
+	if ent:GetMoveType() ~= MOVETYPE_VPHYSICS then return false end
+	if ent:IsFlagSet(FL_DONTTOUCH) then return false end
 
 	local class = ent:GetClass()
-	if DO_NOT_DRAG_CLASSES[class] then
-		return false
-	end
+	if DO_NOT_DRAG_CLASSES[class] then return false end
 	if not VALID_OBJECT_CLASSES[class] and ent.IsLoot ~= true and ent.CanPickup ~= true then
 		return false
 	end
 
 	local ply = self:GetOwner()
-	if not IsValid(ply) then return false end
+	if not IsValid(ply) or self:IsStandingOnEntity(ply, ent) then return false end
+	if not SERVER then return true end
+	if ent:IsConstraint() or ent:IsPlayerHolding() then return false end
 
-	if self:IsStandingOnEntity(ply, ent) then
+	local holder = ent._IC2_HeldBy
+	if holder and IsValid(holder) and holder ~= self then return false end
+
+	local phys = ent:GetPhysicsObjectNum(physBone or 0)
+	if not IsValid(phys) then phys = ent:GetPhysicsObject() end
+	if not IsValid(phys) or not phys:IsMoveable() or not phys:IsMotionEnabled() then
 		return false
 	end
 
-	if SERVER then
-		-- Prevent two players tug-of-warring the same held entity
-		if ent._IC2_HeldBy and IsValid(ent._IC2_HeldBy) and ent._IC2_HeldBy ~= self then
-			return false
-		end
-
-		local isRagdoll = (class == "prop_ragdoll")
-
-		-- Full Prop Protection: CPPI + GMod hooks
-		if isRagdoll then
-			if ent.CPPICanPhysgun and not ent:CPPICanPhysgun(ply) then
-				return false
-			end
-			if hook.Run("PhysgunPickup", ply, ent) == false then
-				return false
-			end
-		else
-			if ent.CPPICanPickup and not ent:CPPICanPickup(ply) then
-				return false
-			end
-			if ent.CPPICanPhysgun and not ent:CPPICanPhysgun(ply) then
-				return false
-			end
-			if hook.Run("AllowPlayerPickup", ply, ent) == false then
-				return false
-			end
-			if hook.Run("PhysgunPickup", ply, ent) == false then
-				return false
-			end
-		end
-
-		if not IsValid(ent) or not IsValid(ply) then return false end
-
-		local phys = ent:GetPhysicsObjectNum(physBone or 0)
-		if not IsValid(phys) then
-			phys = ent:GetPhysicsObject()
-		end
-		if not IsValid(phys) or not phys:IsMoveable() or not phys:IsMotionEnabled() then
-			return false
-		end
-
-		local maxMass = math_Clamp(CV_MAX_MASS:GetFloat(), 10, 500)
-		if isRagdoll then
-			if GetRagdollTotalMass(ent) > (maxMass * 1.6) then
-				return false
-			end
-		else
-			local totalMass = GetRagdollTotalMass(ent)
-			if SERVER and constraint.HasConstraints(ent) then
-				local linkedEnts = constraint.GetAllConstrainedEntities(ent) or {}
-				for linkedEnt in pairs(linkedEnts) do
-					if linkedEnt ~= ent and IsValid(linkedEnt) then
-						totalMass = totalMass + GetRagdollTotalMass(linkedEnt)
-					end
-				end
-			end
-
-			if totalMass > maxMass then
-				return false
-			end
-		end
+	local isRagdoll = class == "prop_ragdoll"
+	local maxMass = getMaxCarryMass()
+	if isRagdoll then
+		if getTotalPhysicsMass(ent) > maxMass * RAGDOLL_MASS_MULT then return false end
+		return isEntityAllowedByProtection(ply, ent, true)
 	end
 
-	return true
-end
+	local group = {}
+	local groupCount, complete = collectConstrainedGroup(ent, group)
+	if not complete then return false end
 
---------------------------------------------------------------------------------
--- Object Grab, DBG-Style Ragdoll & Prop Carry Physics, Release & Gentle Toss
---------------------------------------------------------------------------------
+	local totalMass = 0
+	for i = 1, groupCount do
+		local gEnt = group[i]
+		if i > 1 and not isConstrainedMemberValid(ply, self, gEnt) then
+			return false
+		end
+		totalMass = totalMass + getTotalPhysicsMass(gEnt)
+	end
+	if totalMass > maxMass then return false end
+
+	return isEntityAllowedByProtection(ply, ent, false)
+end
 
 function SWEP:GetCarrying()
 	local ent = self:GetCarriedEntity()
 	return IsValid(ent) and ent or nil
 end
 
-function SWEP:GrabObject(ent, boneIndex, impactPos, dist)
-	if not SERVER then return end
+function SWEP:SyncCarriedMass(mass)
+	local rounded = math_Round(mass, 1)
+	if math_abs(self:GetCarriedMass() - rounded) > MASS_SYNC_EPSILON then
+		self:SetCarriedMass(rounded)
+	end
+end
 
-	if IsValid(self.HeldEntity) then
+function SWEP:GrabObject(ent, boneIndex, impactPos, dist, preValidated)
+	if not SERVER then return false end
+
+	if self.HeldEntity ~= nil or self.HeldGroup ~= nil then
 		self:ReleaseObject(false)
 	end
 
 	local ply = self:GetOwner()
-	if not IsValid(ent) or not IsValid(ply) then return end
+	if not IsValid(ent) or not IsValid(ply) then return false end
 
 	local phys = ent:GetPhysicsObjectNum(boneIndex or 0)
-	if not IsValid(phys) then
-		phys = ent:GetPhysicsObject()
-	end
-	if not IsValid(phys) then return end
+	if not IsValid(phys) then phys = ent:GetPhysicsObject() end
+	if not IsValid(phys) or not isFiniteNum(phys:GetMass()) then return false end
 
-	local isRagdoll = (ent:GetClass() == "prop_ragdoll")
-	local totalMass = isRagdoll and GetRagdollTotalMass(ent) or math_max(phys:GetMass(), 1)
+	local isRagdoll = ent:GetClass() == "prop_ragdoll"
+	if isRagdoll and not preValidated and not isEntityAllowedByProtection(ply, ent, true) then
+		return false
+	end
+
+	local group = {}
+	local groupCount = 1
+	local totalMass
+
+	if isRagdoll then
+		group[1] = ent
+		totalMass = getTotalPhysicsMass(ent)
+	else
+		local complete
+		groupCount, complete = collectConstrainedGroup(ent, group)
+		if not complete then return false end
+
+		totalMass = 0
+		for i = 1, groupCount do
+			local gEnt = group[i]
+			if i > 1 and not preValidated and not isConstrainedMemberValid(ply, self, gEnt) then
+				return false
+			end
+			totalMass = totalMass + getTotalPhysicsMass(gEnt)
+		end
+	end
 
 	self.HeldEntity = ent
+	self.HeldOwner = ply
+	self.HeldGroup = group
+	self.HeldGroupCount = groupCount
 	self.HeldBone = boneIndex or 0
 	self.HeldPhysics = phys
 	self.HeldIsRagdoll = isRagdoll
 	self.HeldTotalMass = totalMass
 	self.HeldDistance = isRagdoll and math_Clamp(dist or 64, 36, 86) or math_Clamp(dist or 52, 28, 82)
 	self.HeldStartTime = CurTime()
-
-	-- Bone-local anchor (tracks exact grabbed limb/collar/point on ragdolls AND props)
+	self.NextMassRecheck = CurTime() + MASS_RECHECK_INTERVAL
 	self.LocalAnchor = impactPos and phys:WorldToLocal(impactPos) or Vector(0, 0, 0)
 
-	ent._IC2_HeldBy = self
-	timer.Remove("IC2Hands_ColRestore_" .. ent:EntIndex())
-	ACTIVE_CARRY[self] = true
+	for i = 1, groupCount do
+		applyHeldColGroup(group[i], self, isRagdoll)
+	end
 
-	-- Wake all bones on ragdolls so sleeping limbs don't glue the corpse to the floor
+	activeCarry[self] = true
+
 	if isRagdoll then
-		WakeAllPhysicsObjects(ent)
+		wakeSleepingPhysicsObjects(ent)
 	else
-		local curCol = ent:GetCollisionGroup()
-		if curCol == COLLISION_GROUP_NONE or curCol == COLLISION_GROUP_INTERACTIVE then
-			ent._IC2_SavedColGroup = curCol
-			ent:SetCollisionGroup(COLLISION_GROUP_WEAPON)
-		end
 		phys:Wake()
 	end
 
 	self:SetCarriedEntity(ent)
-	self:SetCarriedMass(totalMass)
+	self:SyncCarriedMass(totalMass)
 	self:SyncHoldType()
 
 	if totalMass >= 35 then
 		ply:EmitSound(SOUND_HEAVY_LIFT[math_random(1, #SOUND_HEAVY_LIFT)], 60, math_random(88, 98))
 	end
+
+	return true
 end
 
 function SWEP:ReleaseObject(tossForward)
 	if not SERVER then return end
 
-	ACTIVE_CARRY[self] = nil
+	activeCarry[self] = nil
 
 	local ent = self.HeldEntity
+	local group = self.HeldGroup
+	local groupCount = self.HeldGroupCount or 0
 	local phys = self.HeldPhysics
 	local isRagdoll = self.HeldIsRagdoll
 	local totalMass = self.HeldTotalMass or 1
-	local ply = self:GetOwner()
+	local origOwner = self.HeldOwner
+	local ply = IsValid(origOwner) and origOwner or self:GetOwner()
 
 	self.HeldEntity = nil
+	self.HeldOwner = nil
+	self.HeldGroup = nil
+	self.HeldGroupCount = 0
 	self.HeldBone = nil
 	self.HeldPhysics = nil
 	self.HeldIsRagdoll = nil
@@ -731,15 +747,13 @@ function SWEP:ReleaseObject(tossForward)
 	self:SetCarriedEntity(NULL)
 	self:SetCarriedMass(0)
 
+	local didToss = false
 	if IsValid(ent) then
-		if ent._IC2_HeldBy == self then
-			ent._IC2_HeldBy = nil
+		if isRagdoll then
+			clampEntityVelocities(ent, MAX_RELEASE_SPEED)
 		end
 
-		local didToss = false
-
 		if IsValid(phys) then
-			-- Cap release velocity to prevent whip-fling prop-killing
 			local curVel = phys:GetVelocity()
 			local spd = curVel:Length()
 			if spd > MAX_RELEASE_SPEED then
@@ -750,38 +764,115 @@ function SWEP:ReleaseObject(tossForward)
 			if tossForward and IsValid(ply) then
 				didToss = true
 				local aimDir = ply:GetAimVector()
+				local massForThrow = isRagdoll and totalMass or math_max(totalMass, phys:GetMass())
+				local throwSpd = math_Clamp(300 - massForThrow * 1.4, 110, MAX_RELEASE_SPEED)
+				local targetVel = curVel + aimDir * throwSpd
+				local targetSpd = targetVel:Length()
+				if targetSpd > MAX_TOSS_SPEED then
+					targetVel:Mul(MAX_TOSS_SPEED / targetSpd)
+				end
+
 				if isRagdoll then
-					local throwSpd = math_Clamp(260 - totalMass * 1.1, 110, MAX_RELEASE_SPEED)
-					local targetVel = curVel + aimDir * throwSpd
-					local targetSpd = targetVel:Length()
-					if targetSpd > MAX_TOSS_SPEED then
-						targetVel:Mul(MAX_TOSS_SPEED / targetSpd)
-					end
 					phys:ApplyForceCenter((targetVel - curVel) * math_max(phys:GetMass(), 1))
 				else
-					local mass = math_max(phys:GetMass(), 1)
-					local throwSpd = math_Clamp(300 - mass * 1.4, 110, MAX_TOSS_SPEED)
-					local targetVel = curVel + aimDir * throwSpd
-					local targetSpd = targetVel:Length()
-					if targetSpd > MAX_TOSS_SPEED then
-						targetVel:Mul(MAX_TOSS_SPEED / targetSpd)
-					end
 					phys:SetVelocity(targetVel)
 				end
 			end
 		end
+	end
 
-		if self._RestoreCollisionSafe then
-			self._RestoreCollisionSafe(ent, didToss)
-		end
+	if group then
+		self:RestoreHeldGroup(group, groupCount, ent, didToss)
+	end
+
+	if isRagdoll and IsValid(ent) and IsValid(ply) then
+		hook.Run("PhysgunDrop", ply, ent)
 	end
 
 	self:SyncHoldType()
 end
 
+function SWEP:RestoreHeldGroup(group, groupCount, mainEnt, didToss)
+	for i = 1, groupCount do
+		local gEnt = group[i]
+		if not IsValid(gEnt) then continue end
+
+		if gEnt._IC2_HeldBy == self then
+			gEnt._IC2_HeldBy = nil
+		end
+
+		if gEnt ~= mainEnt then
+			clampEntityVelocities(gEnt, MAX_RELEASE_SPEED)
+		end
+
+		if self._RestoreCollisionSafe then
+			self._RestoreCollisionSafe(gEnt, didToss)
+		end
+	end
+end
+
 function SWEP:SetCarrying(ent, boneIndex, impactPos, dist)
-	if not self:IsEligibleForPickup(ent, boneIndex) then return end
-	self:GrabObject(ent, boneIndex, impactPos, dist)
+	if not SERVER then return false end
+	if not self:IsEligibleForPickup(ent, boneIndex) then return false end
+
+	return self:GrabObject(ent, boneIndex, impactPos, dist, true)
+end
+
+function SWEP:RecheckHeldMass(ent, maxMass)
+	if self.HeldIsRagdoll then
+		self.HeldTotalMass = getTotalPhysicsMass(ent)
+		self:SyncCarriedMass(self.HeldTotalMass)
+		return self.HeldTotalMass <= maxMass * RAGDOLL_MASS_MULT
+	end
+
+	local ply = self:GetOwner()
+	local freshGroup = {}
+	local freshCount, complete = collectConstrainedGroup(ent, freshGroup)
+	if not complete then return false end
+
+	local oldSet = {}
+	if self.HeldGroup then
+		for i = 1, self.HeldGroupCount do
+			local oldEnt = self.HeldGroup[i]
+			if IsValid(oldEnt) then oldSet[oldEnt] = true end
+		end
+	end
+
+	-- Two-phase validation: never mutate collision/ownership until every member and total mass pass
+	local freshSet = {}
+	local total = 0
+	for i = 1, freshCount do
+		local gEnt = freshGroup[i]
+		freshSet[gEnt] = true
+		if i > 1 and not isConstrainedMemberValid(ply, self, gEnt) then
+			return false
+		end
+		total = total + getTotalPhysicsMass(gEnt)
+	end
+	if total > maxMass then return false end
+
+	for i = 1, freshCount do
+		local gEnt = freshGroup[i]
+		if i > 1 and not oldSet[gEnt] then
+			applyHeldColGroup(gEnt, self, false)
+		end
+	end
+
+	for oldEnt in pairs(oldSet) do
+		if not freshSet[oldEnt] and IsValid(oldEnt) then
+			if oldEnt._IC2_HeldBy == self then oldEnt._IC2_HeldBy = nil end
+			if self._RestoreCollisionSafe then
+				self._RestoreCollisionSafe(oldEnt, false)
+			end
+		end
+	end
+
+	self.HeldGroup = freshGroup
+	self.HeldGroupCount = freshCount
+	self.HeldTotalMass = math_max(total, 1)
+	self:SyncCarriedMass(self.HeldTotalMass)
+
+	return true
 end
 
 function SWEP:MaintainObjectPhysics()
@@ -796,60 +887,58 @@ function SWEP:MaintainObjectPhysics()
 		return
 	end
 
-	if not phys:IsMoveable() or not phys:IsMotionEnabled() or self:IsStandingOnEntity(ply, ent) then
+	local maxMass = getMaxCarryMass()
+	local physMass = phys:GetMass()
+	local invalidState = ent:IsPlayerHolding()
+		or not phys:IsMoveable()
+		or not phys:IsMotionEnabled()
+		or not isFiniteNum(physMass)
+		or (not self.HeldIsRagdoll and physMass > maxMass)
+		or self:IsStandingOnEntity(ply, ent, self.HeldGroup, self.HeldGroupCount or 0)
+
+	if invalidState then
 		self:SetWaitAttackRelease(true)
 		self:ReleaseObject(false)
 		return
 	end
 
-	local maxMass = math_Clamp(CV_MAX_MASS:GetFloat(), 10, 500)
+	local now = CurTime()
 	local tickDt = engine_TickInterval()
 	local eyePos = ply:GetShootPos()
 	local aimDir = ply:GetAimVector()
 	local plyVel = ply:GetVelocity()
 
-	if self.HeldIsRagdoll then
-		self.HeldTotalMass = GetRagdollTotalMass(ent)
-		local totalMass = self.HeldTotalMass
-		if self:GetCarriedMass() ~= totalMass then self:SetCarriedMass(totalMass) end
-		if totalMass > (maxMass * 1.6) then
+	if now >= (self.NextMassRecheck or 0) then
+		self.NextMassRecheck = now + MASS_RECHECK_INTERVAL
+		if not self:RecheckHeldMass(ent, maxMass) then
 			self:SetWaitAttackRelease(true)
 			self:ReleaseObject(false)
 			return
 		end
+	end
 
-		local boneCount = ent:GetPhysicsObjectCount()
-		for i = 0, boneCount - 1 do
-			local bonePhys = ent:GetPhysicsObjectNum(i)
-			if IsValid(bonePhys) then
-				bonePhys:Wake()
-			end
-		end
+	local dest = eyePos + aimDir * self.HeldDistance
+	local anchorWorld = self.LocalAnchor and phys:LocalToWorld(self.LocalAnchor) or phys:GetPos()
+	local offset = dest - anchorWorld
 
-		local dest = eyePos + aimDir * self.HeldDistance
-		local anchorWorld = self.LocalAnchor and phys:LocalToWorld(self.LocalAnchor) or phys:GetPos()
-		local offset = dest - anchorWorld
-
-		-- Generous 125u break radius so corpses drag smoothly up stairs and around corners
+	if self.HeldIsRagdoll then
+		wakeSleepingPhysicsObjects(ent)
 		if offset:LengthSqr() > 15625 then
 			self:SetWaitAttackRelease(true)
 			self:ReleaseObject(false)
 			return
 		end
 
-		-- DBG-style total-body-scaled spring impulse on the grabbed limb (tickrate-independent)
-		local effTotal = math_Clamp(totalMass, 4, 140)
-		local boneMass = math_max(phys:GetMass(), 1)
+		local effTotal = math_Clamp(self.HeldTotalMass or 1, 4, 140)
+		local boneMass = math_max(physMass, 1)
 		local phVel = phys:GetVelocity()
-
 		local impulse = offset * (effTotal * 36 * tickDt)
 
-		-- Anti-sag upward boost when lifting a heavy corpse off the ground
 		if impulse.z > 0 and phVel.z < 0 then
 			impulse.z = impulse.z * 1.75
 		end
 
-		local maxImp = effTotal * 2200 * tickDt
+		local maxImp = math_min(effTotal * 2200 * tickDt, boneMass * 1800 * tickDt)
 		local impLen = impulse:Length()
 		if impLen > maxImp then
 			impulse:Mul(maxImp / impLen)
@@ -857,83 +946,56 @@ function SWEP:MaintainObjectPhysics()
 
 		phys:ApplyForceOffset(impulse, anchorWorld)
 
-		-- Damping strictly bounded by boneMass so thin 2-4kg wrists/ankles never oscillate
-		local linDamp = math_min(boneMass * 0.65, effTotal * 4.5 * tickDt)
+		local dampAlpha = 1 - math_exp(-10 * tickDt)
+		local linDamp = math_min(boneMass * dampAlpha, effTotal * 4.5 * tickDt)
 		phys:ApplyForceCenter(-(phVel - plyVel * 0.65) * linDamp)
 
-		local angDamp = math_Clamp(tickDt * 12, 0.08, 0.45)
+		local angDamp = 1 - math_exp(-12 * tickDt)
 		phys:AddAngleVelocity(phys:GetAngleVelocity() * -angDamp)
-	else
-		local mass = math_max(phys:GetMass(), 1)
-		if mass > maxMass then
-			self:SetWaitAttackRelease(true)
-			self:ReleaseObject(false)
-			return
-		end
-
-		phys:Wake()
-
-		local dest = eyePos + aimDir * self.HeldDistance
-
-		-- Subtle physical strain tremor for heavy props
-		if mass > 35 then
-			local strain = math_Clamp((mass - 35) / 110, 0, 1.0)
-			local now = CurTime()
-			dest.x = dest.x + math_sin(now * 22) * (strain * 0.55)
-			dest.y = dest.y + math_cos(now * 19) * (strain * 0.55)
-			dest.z = dest.z + math_sin(now * 26) * (strain * 0.35)
-		end
-
-		local anchorWorld = self.LocalAnchor and phys:LocalToWorld(self.LocalAnchor) or phys:GetPos()
-		local offset = dest - anchorWorld
-
-		if offset:LengthSqr() > 13225 then -- 115^2
-			self:SetWaitAttackRelease(true)
-			self:ReleaseObject(false)
-			return
-		end
-
-		-- Soft wood bump sound when dragging strained / fast
-		local now = CurTime()
-		if (self.NextContactSound or 0) < now and offset:LengthSqr() > 256 and phys:GetVelocity():LengthSqr() > 4900 then
-			self.NextContactSound = now + 0.65
-			ent:EmitSound(SOUND_SCRAPE_SOUNDS[math_random(1, #SOUND_SCRAPE_SOUNDS)], 50, math_random(92, 106))
-		end
-
-		-- Tickrate-independent damped PD controller (impulse = kg * u/s)
-		local stiffness = math_Clamp(14 - (mass * 0.045), 6.5, 14)
-		local targetVel = offset * stiffness + plyVel
-		local maxCarrySpd = 260
-		local targetSpd = targetVel:Length()
-		if targetSpd > maxCarrySpd then
-			targetVel:Mul(maxCarrySpd / targetSpd)
-		end
-
-		local velErr = targetVel - phys:GetVelocity()
-		local damping = math_Clamp(tickDt * 18, 0.08, 0.55)
-		local dv = velErr * damping
-		local maxDv = 1800 * tickDt
-		local dvLen = dv:Length()
-		if dvLen > maxDv then
-			dv:Mul(maxDv / dvLen)
-		end
-
-		local impulse = dv * mass
-		phys:ApplyForceOffset(impulse, anchorWorld)
-
-		-- Exact tickrate-independent gravity cancellation
-		local grav = physenv.GetGravity()
-		phys:ApplyForceCenter(-grav * (mass * tickDt))
-
-		-- Smooth angular stabilization
-		local angDamp = math_Clamp(tickDt * 10, 0.05, 0.45)
-		phys:AddAngleVelocity(phys:GetAngleVelocity() * -angDamp)
+		return
 	end
-end
 
---------------------------------------------------------------------------------
--- Combat: Punch Execution, Combo, Fatigue & Hit Processing
---------------------------------------------------------------------------------
+	if phys:IsAsleep() then phys:Wake() end
+	if offset:LengthSqr() > 13225 then
+		self:SetWaitAttackRelease(true)
+		self:ReleaseObject(false)
+		return
+	end
+
+	local needScrape = (self.NextContactSound or 0) < now
+		and offset:LengthSqr() > 256
+		and phys:GetVelocity():LengthSqr() > 4900
+	if needScrape then
+		self.NextContactSound = now + 0.65
+		ent:EmitSound(SOUND_SCRAPE_SOUNDS[math_random(1, #SOUND_SCRAPE_SOUNDS)], 50, math_random(92, 106))
+	end
+
+	local mass = math_max(phys:GetMass(), 1)
+	local stiffness = math_Clamp(14 - (self.HeldTotalMass or mass) * 0.045, 6.5, 14)
+	local targetVel = offset * stiffness + plyVel
+	local targetSpd = targetVel:Length()
+	if targetSpd > 260 then
+		targetVel:Mul(260 / targetSpd)
+	end
+
+	local velErr = targetVel - phys:GetVelocity()
+	local damping = 1 - math_exp(-18 * tickDt)
+	local dv = velErr * damping
+	local maxDv = 1800 * tickDt
+	local dvLen = dv:Length()
+	if dvLen > maxDv then
+		dv:Mul(maxDv / dvLen)
+	end
+
+	phys:ApplyForceOffset(dv * mass, anchorWorld)
+
+	if phys:IsGravityEnabled() then
+		phys:ApplyForceCenter(-physenv.GetGravity() * (mass * tickDt))
+	end
+
+	local angDamp = 1 - math_exp(-10 * tickDt)
+	phys:AddAngleVelocity(phys:GetAngleVelocity() * -angDamp)
+end
 
 function SWEP:ExecutePunch(isRightArm)
 	local ply = self:GetOwner()
@@ -944,18 +1006,11 @@ function SWEP:ExecutePunch(isRightArm)
 	local isUppercut = self:GetComboStreak() >= self.ComboCount
 	local attackType = isUppercut and ATTACK_UPPERCUT or (isRightArm and ATTACK_RIGHT or ATTACK_LEFT)
 	local gesture = isUppercut and "fists_uppercut" or (isRightArm and "fists_right" or "fists_left")
-
-	local vm = ply:GetViewModel()
-	if IsValid(vm) then
-		local seq = vm:LookupSequence(gesture)
-		if seq and seq >= 0 then
-			vm:SendViewModelMatchingSequence(seq)
-		end
-	end
+	self:PlayVMSequence(gesture)
 
 	local strikes = self:GetConsecutiveStrikes() + 1
 	local fatiguePenalty = 0
-	local swingPitch = SharedRandInt("IC2Hands_SwingPitch", 96, 104, strikes)
+	local swingPitch = sharedRandInt("IC2Hands_SwingPitch", 96, 104, strikes)
 
 	if strikes >= self.FatigueStrikes then
 		fatiguePenalty = self.FatiguePenalty
@@ -970,8 +1025,6 @@ function SWEP:ExecutePunch(isRightArm)
 		self:EmitSound(self.SwingSound, 70, swingPitch)
 	end
 
-	self:QueueNextIdle()
-
 	local now = CurTime()
 	self:SetMeleeTimestamp(now + self.HitDelay)
 
@@ -980,88 +1033,77 @@ function SWEP:ExecutePunch(isRightArm)
 	self:SetNextSecondaryFire(nextFire)
 end
 
-local function IsDoorLockedServer(door)
-	if door.isKeysLocked and door:isKeysLocked() then
-		return true
-	end
-	if door:GetInternalVariable("m_bLocked") == true then
-		return true
-	end
-
-	return false
+local function isDoorLockedServer(door)
+	if door.isKeysLocked and door:isKeysLocked() then return true end
+	return door:GetInternalVariable("m_bLocked") == true
 end
 
-local function TryKickDoorServer(ply, target)
-	if IsDoorLockedServer(target) then
-		target:EmitSound(SOUND_DOOR_LOCKED, 75, SharedRandInt("IC2Hands_DoorLockPitch", 95, 105))
-		target:EmitSound(SOUND_DOOR_THUD, 70, SharedRandInt("IC2Hands_DoorThudPitch", 92, 104))
+local function tryKickDoorServer(ply, target)
+	if not (CV_DOOR_KICK and CV_DOOR_KICK:GetBool()) then return end
+
+	if isDoorLockedServer(target) then
+		target:EmitSound(SOUND_DOOR_LOCKED, 75, sharedRandInt("IC2Hands_DoorLockPitch", 95, 105))
+		target:EmitSound(SOUND_DOOR_THUD, 70, sharedRandInt("IC2Hands_DoorThudPitch", 92, 104))
 		return
 	end
 
-	if not CV_DOOR_KICK:GetBool() then return end
 	if hook.Run("PlayerUse", ply, target) == false then return end
 
 	local cls = target:GetClass()
 	local flags = target:GetSpawnFlags()
 
 	if cls == "prop_door_rotating" then
-		local blockedByFlag = bit_band(flags, SF_PROP_DOOR_IGNORE_USE) ~= 0
-			or (bit_band(flags, SF_DOOR_START_LOCKED) ~= 0 and target:GetInternalVariable("m_bLocked") ~= false)
-		if blockedByFlag then return end
-
-		local knockIdx = SharedRandInt("IC2Hands_DoorKnockIdx", 1, #SOUND_DOOR_KNOCK)
-		target:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 75, SharedRandInt("IC2Hands_DoorKnockPitch", 92, 104))
+		local lockedFlag = bit_band(flags, SF_DOOR_START_LOCKED) ~= 0
+			and target:GetInternalVariable("m_bLocked") ~= false
+		if bit_band(flags, SF_PROP_DOOR_IGNORE_USE) ~= 0 or lockedFlag then return end
 
 		local doorState = target:GetInternalVariable("m_eDoorState")
 		if doorState == nil or doorState == 0 then
+			local knockIdx = sharedRandInt("IC2Hands_DoorKnockIdx", 1, #SOUND_DOOR_KNOCK)
+			target:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 75, sharedRandInt("IC2Hands_DoorKnockPitch", 92, 104))
 			target:Fire("OpenAwayFrom", "!activator", 0, ply)
 		end
 	elseif cls == "func_door_rotating" then
 		if bit_band(flags, SF_FUNC_DOOR_USE_OPENS) == 0 then return end
 
-		local knockIdx = SharedRandInt("IC2Hands_DoorKnockIdx", 1, #SOUND_DOOR_KNOCK)
-		target:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 75, SharedRandInt("IC2Hands_DoorKnockPitch", 92, 104))
-
 		local toggleState = target:GetInternalVariable("m_toggle_state")
 		if toggleState == nil or toggleState == 1 then
+			local knockIdx = sharedRandInt("IC2Hands_DoorKnockIdx", 1, #SOUND_DOOR_KNOCK)
+			target:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 75, sharedRandInt("IC2Hands_DoorKnockPitch", 92, 104))
 			target:Fire("Open", "", 0, ply)
 		end
 	end
 end
 
-local function CanPunchPushTarget(ply, target)
+local function canPunchPushTarget(ply, target)
 	if target:IsWorld() then return false end
-	if target:IsPlayer() or target:IsNPC() or target:IsNextBot() then
-		return true
+	if target:IsPlayer() then
+		return hook.Run("PlayerShouldTakeDamage", target, ply) ~= false
 	end
-	if target.CPPICanPhysgun and not target:CPPICanPhysgun(ply) then
-		return false
-	end
-	if hook.Run("PhysgunPickup", ply, target) == false then
-		return false
-	end
+	if target:IsNPC() or target:IsNextBot() then return true end
+	if target.CPPICanPhysgun and not target:CPPICanPhysgun(ply) then return false end
+	if target.CPPICanPickup and not target:CPPICanPickup(ply) then return false end
+	if hook.Run("AllowPlayerPickup", ply, target) == false then return false end
 
 	return true
 end
 
 function SWEP:ProcessHit()
 	local ply = self:GetOwner()
-	if not IsValid(ply) then return end
+	if not IsValid(ply) or ply:InVehicle() then return end
 
 	local eyePos = ply:GetShootPos()
 	local aimDir = ply:GetAimVector()
 	local reachPos = eyePos + aimDir * self.HitDistance
 	local isPlayer = ply:IsPlayer()
 
-	-- LagCompensation strictly scoped around the hit traces only
-	if isPlayer then
-		ply:LagCompensation(true)
-	end
+	if SERVER and isPlayer then ply:LagCompensation(true) end
 
 	TRACE_RAY.start = eyePos
 	TRACE_RAY.endpos = reachPos
 	TRACE_RAY.filter = ply
 	util_TraceLine(TRACE_RAY)
+	TRACE_RAY.filter = nil
 	local trace = TRACE_RAY_OUT
 
 	if not IsValid(trace.Entity) then
@@ -1069,14 +1111,12 @@ function SWEP:ProcessHit()
 		TRACE_BOX.endpos = reachPos
 		TRACE_BOX.filter = ply
 		util_TraceHull(TRACE_BOX)
+		TRACE_BOX.filter = nil
 		trace = TRACE_BOX_OUT
 	end
 
-	if isPlayer then
-		ply:LagCompensation(false)
-	end
+	if SERVER and isPlayer then ply:LagCompensation(false) end
 
-	-- Snapshot trace fields before any hooks/damage callbacks can reuse trace buffers
 	local hit = trace.Hit
 	local hitSky = trace.HitSky
 	local hitPos = trace.HitPos
@@ -1089,25 +1129,28 @@ function SWEP:ProcessHit()
 	local scale = CV_PUSH_SCALE and CV_PUSH_SCALE:GetFloat() or 1
 
 	if hit and IsFirstTimePredicted() and not (game.SinglePlayer() and CLIENT) then
-		local hitPitch = SharedRandInt("IC2Hands_HitPitch", 94, 106, attackType)
-		self:EmitSound(self.HitSound, 75, hitPitch)
+		self:EmitSound(self.HitSound, 75, sharedRandInt("IC2Hands_HitPitch", 94, 106, attackType))
+	end
+
+	if not SERVER then return end
+
+	if hit and not hitSky and FLESH_MATERIALS[hitMatType] then
+		util.Decal("Blood", hitPos + hitNormal, hitPos - hitNormal, ply)
+	end
+
+	if IsValid(target) and ROTATING_DOOR_CLASSES[target:GetClass()] then
+		tryKickDoorServer(ply, target)
 	end
 
 	local landed = false
+	if IsValid(target) then
+		local allowCombat = not CV_ALLOW_COMBAT or CV_ALLOW_COMBAT:GetBool()
+		local isLiving = target:IsNPC() or target:IsPlayer() or target:IsNextBot()
+		local damageable = isLiving or target:Health() > 0
+		local canDmg = allowCombat and damageable
+			and (not target:IsPlayer() or hook.Run("PlayerShouldTakeDamage", target, ply) ~= false)
 
-	if SERVER then
-		-- Only paint blood decals on flesh; fists never punch bullet holes into metal/concrete
-		if hit and not hitSky and FLESH_MATERIALS[hitMatType] then
-			util.Decal("Blood", hitPos + hitNormal, hitPos - hitNormal, ply)
-		end
-
-		if IsValid(target) and ROTATING_DOOR_CLASSES[target:GetClass()] then
-			TryKickDoorServer(ply, target)
-		end
-
-		-- Entity damage
-		if IsValid(target) and (target:IsNPC() or target:IsPlayer() or target:IsNextBot() or target:Health() > 0)
-			and CanPunchPushTarget(ply, target) then
+		if canDmg and IsValid(target) then
 			local info = DamageInfo()
 			info:SetAttacker(ply)
 			info:SetInflictor(self)
@@ -1129,40 +1172,74 @@ function SWEP:ProcessHit()
 			end
 
 			local dmgVal = istable(dmgSpec)
-				and SharedRandInt("IC2Hands_PunchDmg", dmgSpec[1], dmgSpec[2], attackType)
+				and sharedRandInt("IC2Hands_PunchDmg", dmgSpec[1], dmgSpec[2], attackType)
 				or dmgSpec
 			info:SetDamage(dmgVal)
 
-			SuppressHostEvents(NULL)
-			target:TakeDamageInfo(info)
-			SuppressHostEvents(ply)
+			if isPlayer then SuppressHostEvents(NULL) end
+			local ok, err = pcall(target.TakeDamageInfo, target, info)
+			if isPlayer then SuppressHostEvents(IsValid(ply) and ply or NULL) end
+			if not ok then
+				ErrorNoHalt("IC2Hands: TakeDamageInfo failed: ", err, "\n")
+			end
 
-			landed = true
+			landed = ok
 		end
 
-		-- Physics push (CPPI & PhysgunPickup guarded; capped effective mass)
-		if IsValid(target) and CanPunchPushTarget(ply, target) then
+		if allowCombat and not landed and IsValid(target) and canPunchPushTarget(ply, target) then
 			local phys = target:GetPhysicsObjectNum(hitPhysBone or 0)
-			if not IsValid(phys) then
-				phys = target:GetPhysicsObject()
-			end
+			if not IsValid(phys) then phys = target:GetPhysicsObject() end
 			if IsValid(phys) and phys:IsMoveable() then
 				local effMass = math_min(phys:GetMass(), self.MaxImpulseMass)
 				phys:ApplyForceOffset(aimDir * (self.HitForceScale * effMass * scale), hitPos)
 			end
 		end
+	end
 
-		if landed and attackType ~= ATTACK_UPPERCUT then
-			self:SetComboStreak(self:GetComboStreak() + 1)
-		else
-			self:SetComboStreak(0)
-		end
+	if not IsValid(self) then return end
+
+	if landed and attackType ~= ATTACK_UPPERCUT then
+		self:SetComboStreak(self:GetComboStreak() + 1)
+	else
+		self:SetComboStreak(0)
 	end
 end
 
---------------------------------------------------------------------------------
--- Primary & Secondary Attacks
---------------------------------------------------------------------------------
+local function applySafeShove(ply, ent, aimDir)
+	local aimFlat = Vector(aimDir.x, aimDir.y, 0)
+	if aimFlat:LengthSqr() <= 0.001 then return end
+	aimFlat:Normalize()
+
+	local curVel = ent:GetVelocity()
+	local proj = curVel.x * aimFlat.x + curVel.y * aimFlat.y
+	local addSpd = math_Clamp(MAX_SHOVE_SPEED - proj, 0, 165)
+	ent:SetVelocity(Vector(aimFlat.x * addSpd, aimFlat.y * addSpd, ent:OnGround() and 45 or 0))
+
+	if not ply:IsFrozen() then
+		ply:SetVelocity(-aimFlat * 35)
+	end
+
+	local sndIdx = sharedRandInt("IC2Hands_ShoveIdx", 1, #SOUND_HEAVY_LIFT)
+	ply:EmitSound(SOUND_HEAVY_LIFT[sndIdx], 60, sharedRandInt("IC2Hands_ShovePitch", 95, 108))
+end
+
+local function canShovePlayer(ply, ent, maxReach)
+	if not ply:KeyDown(IN_SPEED) then return false end
+	if not (CV_ALLOW_PUSH and CV_ALLOW_PUSH:GetBool()) then return false end
+	if not ent:Alive() or ent:InVehicle() or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if ent:IsFrozen() or ent:HasGodMode() then return false end
+	if not SERVER then return true end
+	if hook.Run("PlayerShouldTakeDamage", ent, ply) == false then return false end
+	if not IsValid(ent) or not IsValid(ply) then return false end
+	if not ent:Alive() or ent:InVehicle() or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if ent:IsFrozen() or ent:HasGodMode() then return false end
+	local reachLimit = maxReach + 24
+	if ent:WorldSpaceCenter():DistToSqr(ply:GetShootPos()) > reachLimit * reachLimit then
+		return false
+	end
+
+	return true
+end
 
 function SWEP:PrimaryAttack()
 	if self:GetCombatState() then
@@ -1171,7 +1248,6 @@ function SWEP:PrimaryAttack()
 		return
 	end
 
-	-- Never re-grab while already carrying or waiting for LMB release after pointing/drop/toss
 	if IsValid(self:GetCarriedEntity()) or self:GetWaitAttackRelease() then return end
 	if not IsFirstTimePredicted() then return end
 
@@ -1181,53 +1257,38 @@ function SWEP:PrimaryAttack()
 	local eyePos = ply:GetShootPos()
 	local aimDir = ply:GetAimVector()
 
+	local isPlayer = ply:IsPlayer()
+	if SERVER and isPlayer then ply:LagCompensation(true) end
 	TRACE_RAY.start = eyePos
 	TRACE_RAY.endpos = eyePos + aimDir * self.ReachDistance
 	TRACE_RAY.filter = ply
 	util_TraceLine(TRACE_RAY)
+	TRACE_RAY.filter = nil
+	if SERVER and isPlayer then ply:LagCompensation(false) end
 
 	local ent = TRACE_RAY_OUT.Entity
 	local hitPos = TRACE_RAY_OUT.HitPos
 	local hitPhysBone = TRACE_RAY_OUT.PhysicsBone
-	local grabbed = false
 
-	if SERVER and IsValid(ent) and not ply:InVehicle() then
-		if ent:IsPlayer() then
-			-- Shift + LMB shoves (anti-grief guarded); plain LMB extends hand ("pistol") for RP handshake
-			local canShove = ply:KeyDown(IN_SPEED)
-				and CV_ALLOW_PUSH:GetBool()
-				and ent:Alive()
-				and not ent:InVehicle()
-				and ent:GetMoveType() == MOVETYPE_WALK
-				and not ent:IsFrozen()
-				and not ent:HasGodMode()
-				and hook.Run("PlayerShouldTakeDamage", ent, ply) ~= false
-
-			if canShove then
-				if not IsValid(ent) or not IsValid(ply) then return end
-				local aimFlat = Vector(aimDir.x, aimDir.y, 0)
-				if aimFlat:LengthSqr() > 0.001 then
-					aimFlat:Normalize()
-					ent:SetVelocity(aimFlat * 165 + Vector(0, 0, ent:OnGround() and 45 or 0))
-					ply:SetVelocity(-aimFlat * 35)
-					local sndIdx = SharedRandInt("IC2Hands_ShoveIdx", 1, #SOUND_HEAVY_LIFT)
-					ply:EmitSound(SOUND_HEAVY_LIFT[sndIdx], 60, SharedRandInt("IC2Hands_ShovePitch", 95, 108))
-				end
-				self:SetWaitAttackRelease(true)
-				self:SetNextPrimaryFire(CurTime() + 0.65)
-				self:SyncHoldType()
-				return
-			end
-		elseif self:IsEligibleForPickup(ent, hitPhysBone) then
-			local dist = eyePos:Distance(hitPos)
-			self:GrabObject(ent, hitPhysBone, hitPos, dist)
-			self:SetNextPrimaryFire(CurTime() + 0.2)
-			grabbed = true
+	if IsValid(ent) and ent:IsPlayer() and not ply:InVehicle()
+		and canShovePlayer(ply, ent, self.ReachDistance) then
+		if SERVER and IsValid(ent) and IsValid(ply) then
+			applySafeShove(ply, ent, aimDir)
 		end
+		self:SetWaitAttackRelease(true)
+		self:SetNextPrimaryFire(CurTime() + 0.65)
+		self:SyncHoldType()
+		return
 	end
 
-	-- Nothing grabbed -> hold arm out ("pistol" holdtype) for RP handshake / pointing
-	if not grabbed then
+	local grabbed = false
+	if SERVER and IsValid(ent) and not ply:InVehicle() and self:IsEligibleForPickup(ent, hitPhysBone) then
+		grabbed = self:GrabObject(ent, hitPhysBone, hitPos, eyePos:Distance(hitPos), true)
+	end
+
+	if grabbed then
+		self:SetNextPrimaryFire(CurTime() + 0.2)
+	else
 		self:SetWaitAttackRelease(true)
 		self:SetNextPrimaryFire(CurTime() + 0.1)
 	end
@@ -1248,8 +1309,6 @@ function SWEP:SecondaryAttack()
 	if not IsValid(ply) or ply:InVehicle() then return end
 
 	local now = CurTime()
-
-	-- Gentle throw/release if currently carrying an object or ragdoll
 	if IsValid(self:GetCarriedEntity()) then
 		if SERVER and (now - (self.HeldStartTime or 0)) > 0.18 then
 			self:SetWaitAttackRelease(true)
@@ -1259,12 +1318,12 @@ function SWEP:SecondaryAttack()
 		return
 	end
 
-	-- Knock on doors with 3D fist-knock gesture (DBG style)
 	local eyePos = ply:GetShootPos()
 	TRACE_RAY.start = eyePos
 	TRACE_RAY.endpos = eyePos + ply:GetAimVector() * self.ReachDistance
 	TRACE_RAY.filter = ply
 	util_TraceLine(TRACE_RAY)
+	TRACE_RAY.filter = nil
 
 	local ent = TRACE_RAY_OUT.Entity
 	if not IsValid(ent) then return end
@@ -1272,69 +1331,75 @@ function SWEP:SecondaryAttack()
 	local cls = ent:GetClass()
 	if ROTATING_DOOR_CLASSES[cls] or cls == "func_door" then
 		if SERVER then
-			local knockIdx = SharedRandInt("IC2Hands_KnockIdx", 1, #SOUND_DOOR_KNOCK)
-			ent:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 80, SharedRandInt("IC2Hands_KnockPitch", 90, 110))
+			local knockIdx = sharedRandInt("IC2Hands_KnockIdx", 1, #SOUND_DOOR_KNOCK)
+			ent:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 80, sharedRandInt("IC2Hands_KnockPitch", 90, 110))
 			ply:DoCustomAnimEvent(PLAYERANIMEVENT_CUSTOM_GESTURE, ACT_HL2MP_GESTURE_RANGE_ATTACK_FIST)
 		end
 		self:SetNextSecondaryFire(now + 0.35)
 	end
 end
 
---------------------------------------------------------------------------------
--- Think Loop (Predicted State Only; Carry Physics Runs in Server Tick)
---------------------------------------------------------------------------------
-
 function SWEP:Think()
 	local ply = self:GetOwner()
 	if not IsValid(ply) then return end
 
 	local now = CurTime()
-
 	if self:GetCombatState() then
 		local idleTime = self:GetIdleTimestamp()
 		if idleTime > 0 and now > idleTime then
-			local vm = ply:GetViewModel()
-			if IsValid(vm) then
-				local idleNum = SharedRandInt("IC2Hands_Idle", 1, 2, self:EntIndex())
-				local seq = vm:LookupSequence("fists_idle_0" .. idleNum)
-				if seq and seq >= 0 then
-					vm:SendViewModelMatchingSequence(seq)
-					self:QueueNextIdle()
-				end
-			end
+			self:PlayVMSequence("fists_idle_0" .. sharedRandInt("IC2Hands_Idle", 1, 2, self:EntIndex()))
 		end
 
 		local meleeTime = self:GetMeleeTimestamp()
 		if meleeTime > 0 and now > meleeTime then
 			self:SetMeleeTimestamp(0)
-			if ply:Alive() then self:ProcessHit() end
+			if ply:Alive() and not ply:InVehicle() then
+				self:ProcessHit()
+			end
 		end
 
 		local nextFire = self:GetNextPrimaryFire()
-		if self:GetComboStreak() > 0 and now > (nextFire + self.ComboResetTime) then
+		if self:GetComboStreak() > 0 and now > nextFire + self.ComboResetTime then
 			self:SetComboStreak(0)
 		end
-
-		if self:GetConsecutiveStrikes() > 0 and now > (nextFire + 1.35) then
+		if self:GetConsecutiveStrikes() > 0 and now > nextFire + 1.35 then
 			self:SetConsecutiveStrikes(0)
 		end
-	else
-		local attackActive = ply:KeyDown(IN_ATTACK)
-		if not attackActive and self:GetWaitAttackRelease() then
-			self:SetWaitAttackRelease(false)
-		end
+		return
+	end
 
+	local attackDown = ply:KeyDown(IN_ATTACK)
+	if not attackDown and self:GetWaitAttackRelease() then
+		self:SetWaitAttackRelease(false)
+	end
+	if self._lastAttackState ~= attackDown then
+		self._lastAttackState = attackDown
 		self:SyncHoldType()
 	end
 end
 
---------------------------------------------------------------------------------
--- Client ViewModel Handling (Hidden in Passive Mode, Smooth Wall-Tuck in Combat)
---------------------------------------------------------------------------------
-
 if CLIENT then
-	function SWEP:PreDrawViewModel()
-		if not self:GetCombatState() then
+	local function shouldHidePassiveHands(wep)
+		if not IsValid(wep) or not wep.IsIC2Hands or wep:GetCombatState() then
+			return false
+		end
+		local internal = IC2 and IC2._I
+		if internal and internal.IsVManipActive and internal.IsVManipActive() then
+			return false
+		end
+		if IC2 and IC2.IsActive and IC2.IsActive() and internal and internal.S and internal.S.drawBody then
+			return true
+		end
+
+		return false
+	end
+
+	function SWEP:PreDrawViewModel(vm)
+		local ply = self:GetOwner()
+		if IsValid(ply) and vm and vm ~= ply:GetViewModel() then
+			return false
+		end
+		if shouldHidePassiveHands(self) then
 			return true
 		end
 		if IC2 and IC2.IsViewModelHidden and IC2.IsViewModelHidden() then
@@ -1344,7 +1409,7 @@ if CLIENT then
 		return false
 	end
 
-	function SWEP:CalcViewModelView(vm, oldPos, oldAng, pos, ang)
+	function SWEP:CalcViewModelView(_, _, _, pos, ang)
 		if not self:GetCombatState() then return pos, ang end
 		if IC2 and IC2.IsViewModelHidden and IC2.IsViewModelHidden() then return pos, ang end
 
@@ -1356,9 +1421,10 @@ if CLIENT then
 		TRACE_RAY.endpos = shootPos + ply:GetAimVector() * 30
 		TRACE_RAY.filter = ply
 		util_TraceLine(TRACE_RAY)
+		TRACE_RAY.filter = nil
 
 		local targetTuck = TRACE_RAY_OUT.Hit and (1 - TRACE_RAY_OUT.Fraction) or 0
-		local dt = math_Clamp(FrameTime(), 0.0001, 0.05)
+		local dt = math_Clamp(FrameTime(), 0.001, 0.05)
 		self.WallTuck = Lerp(1 - math_exp(-12 * dt), self.WallTuck or 0, targetTuck)
 
 		if self.WallTuck > 0.005 then
@@ -1368,58 +1434,51 @@ if CLIENT then
 		return pos, ang
 	end
 
+	-- Empty override prevents default worldmodel error rendering for bare hands
 	function SWEP:DrawWorldModel()
 	end
 
 	hook.Add("PreDrawPlayerHands", "IC2Hands_HidePassiveHands", function(_, _, _, wep)
-		if IsValid(wep) and wep.IsIC2Hands and not wep:GetCombatState() then
+		if shouldHidePassiveHands(wep) then
 			return true
 		end
 	end)
 end
 
---------------------------------------------------------------------------------
--- Non-Destructive, Predicted Carry Speed Scaling (Never Overwrites Gamemode Speeds)
---------------------------------------------------------------------------------
-
 hook.Add("SetupMove", "IC2Hands_CarrySpeed", function(ply, mv)
 	local wep = ply:GetActiveWeapon()
 	if not IsValid(wep) or not wep.IsIC2Hands then return end
-
-	local carried = wep:GetCarriedEntity()
-	if not IsValid(carried) then return end
+	if not IsValid(wep:GetCarriedEntity()) then return end
 
 	local mass = wep:GetCarriedMass()
-	local mult = math_Clamp(1 - (mass / 240), 0.48, 0.88)
+	local maxMass = getMaxCarryMass()
+	local ratio = math_Clamp(mass / maxMass, 0, 1.2)
+	local mult = math_Clamp(1 - ratio * 0.52, 0.45, 0.92)
 
 	mv:SetMaxSpeed(mv:GetMaxSpeed() * mult)
 	mv:SetMaxClientSpeed(mv:GetMaxClientSpeed() * mult)
 end)
 
---------------------------------------------------------------------------------
--- Server Hooks: Tick-Synced Carry Physics, Complete Cleanup & Optional Loadout
---------------------------------------------------------------------------------
-
 if SERVER then
 	hook.Add("Tick", "IC2Hands_CarryPhysicsTick", function()
-		for wep in pairs(ACTIVE_CARRY) do
+		for wep in pairs(activeCarry) do
 			if not IsValid(wep) then
-				ACTIVE_CARRY[wep] = nil
+				activeCarry[wep] = nil
 				continue
 			end
 
 			local ply = wep:GetOwner()
-			if not IsValid(ply) or not ply:Alive() or ply:GetActiveWeapon() ~= wep or not IsValid(wep.HeldEntity) then
-				wep:ReleaseObject(false)
-				continue
-			end
+			local invalid = not IsValid(ply)
+				or not ply:Alive()
+				or ply:InVehicle()
+				or ply:IsFrozen()
+				or ply:GetObserverMode() ~= OBS_MODE_NONE
+				or (ply.isArrested and ply:isArrested())
+				or ply:GetActiveWeapon() ~= wep
+				or not IsValid(wep.HeldEntity)
+				or not ply:KeyDown(IN_ATTACK)
 
-			if ply:InVehicle() then
-				wep:ReleaseObject(false)
-				continue
-			end
-
-			if not ply:KeyDown(IN_ATTACK) then
+			if invalid then
 				wep:ReleaseObject(false)
 				continue
 			end
@@ -1428,7 +1487,7 @@ if SERVER then
 		end
 	end)
 
-	local function ReleasePlayerHands(ply)
+	local function releasePlayerHands(ply)
 		if not IsValid(ply) then return end
 
 		local active = ply:GetActiveWeapon()
@@ -1437,36 +1496,55 @@ if SERVER then
 			active:ReleaseObject(false)
 		end
 
-		for wep in pairs(ACTIVE_CARRY) do
+		for wep in pairs(activeCarry) do
 			if not IsValid(wep) then
-				ACTIVE_CARRY[wep] = nil
+				activeCarry[wep] = nil
 			elseif wep:GetOwner() == ply then
 				wep:ReleaseObject(false)
 			end
 		end
 	end
 
-	hook.Add("PlayerDeath", "IC2Hands_DeathCleanup", ReleasePlayerHands)
-	hook.Add("PlayerSilentDeath", "IC2Hands_SilentDeathCleanup", ReleasePlayerHands)
-	hook.Add("PlayerDisconnected", "IC2Hands_DisconnectCleanup", ReleasePlayerHands)
+	hook.Add("PlayerDeath", "IC2Hands_DeathCleanup", releasePlayerHands)
+	hook.Add("PlayerSilentDeath", "IC2Hands_SilentDeathCleanup", releasePlayerHands)
+	hook.Add("PlayerDisconnected", "IC2Hands_DisconnectCleanup", releasePlayerHands)
+	hook.Add("PlayerEnteredVehicle", "IC2Hands_VehicleCleanup", function(ply)
+		releasePlayerHands(ply)
+	end)
 
-	hook.Add("PhysgunPickup", "IC2Hands_PhysgunPickupGuard", function(ply, ent)
+	local function guardHeldEntity(ply, ent)
 		if not IsValid(ent) then return end
-
 		local holder = ent._IC2_HeldBy
 		if not IsValid(holder) then return end
 
 		local holderPly = holder:GetOwner()
-		if not IsValid(holderPly) or holderPly ~= ply then return false end
+		if not IsValid(holderPly) or holderPly ~= ply then
+			return false
+		end
+	end
+
+	hook.Add("PhysgunPickup", "IC2Hands_PhysgunPickupGuard", guardHeldEntity)
+	hook.Add("GravGunPickupAllowed", "IC2Hands_GravGunPickupGuard", guardHeldEntity)
+	hook.Add("GravGunPunt", "IC2Hands_GravGunPuntGuard", guardHeldEntity)
+	hook.Add("AllowPlayerPickup", "IC2Hands_UsePickupGuard", function(_, ent)
+		if IsValid(ent) and IsValid(ent._IC2_HeldBy) then
+			return false
+		end
 	end)
 
 	hook.Add("PlayerLoadout", "IC2Hands_PlayerLoadout", function(ply)
-		local mode = CV_LOADOUT:GetInt()
+		local mode = CV_LOADOUT and CV_LOADOUT:GetInt() or 1
 		if mode <= 0 then return end
 		if mode == 1 and engine.ActiveGamemode() ~= "sandbox" then return end
+		if not IsValid(ply) then return end
 
-		if IsValid(ply) and not ply:HasWeapon(SWEP_CLASS) then
-			ply:Give(SWEP_CLASS)
-		end
+		timer.Simple(0, function()
+			if not IsValid(ply) or not ply:Alive() then return end
+			if ply:Team() == TEAM_SPECTATOR or ply:IsFrozen() then return end
+			if ply.isArrested and ply:isArrested() then return end
+			if not ply:HasWeapon(SWEP_CLASS) then
+				ply:Give(SWEP_CLASS)
+			end
+		end)
 	end)
 end

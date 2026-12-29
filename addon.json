@@ -9,9 +9,6 @@
     "*.md",
     "*.git*",
     "*.bak",
-    "*.tmp",
-    ".luarc.json",
-    ".glua-api-snippets.json",
-    ".opencode/*"
+    "*.tmp"
   ]
 }

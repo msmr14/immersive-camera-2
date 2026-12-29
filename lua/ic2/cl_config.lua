@@ -3,15 +3,26 @@ local BOUNDS = I.BOUNDS
 local NET = I.NET
 local SV_CVAR_BY_NAME = I.SV_CVAR_BY_NAME
 local SV_CVAR_TYPES = I.SV_CVAR_TYPES
+local isFiniteNumber = I.IsFiniteNumber
 
 local math_Clamp = math.Clamp
 local math_Round = math.Round
-local math_huge = math.huge
 local tonumber = tonumber
 local tostring = tostring
+local istable = istable
+local isstring = isstring
+local pairs = pairs
+
+local BLACKLIST_PATH = "ic2/blacklist.json"
 
 local CL_DEFAULTS = {
+	cl_immersive_cam_enable = "1",
+	cl_immersive_cam_ads_mode = "0",
+	cl_immersive_cam_ads_offset_x = "0",
+	cl_immersive_cam_ads_offset_y = "0",
+	cl_immersive_cam_ads_offset_z = "0",
 	cl_immersive_cam_realism = "1",
+	cl_immersive_cam_intensity = "1.0",
 	cl_immersive_cam_smooth = "15",
 	cl_immersive_cam_transition = "4",
 	cl_immersive_cam_fov_scale = "1.0",
@@ -20,6 +31,7 @@ local CL_DEFAULTS = {
 	cl_immersive_cam_offset_z = "0",
 	cl_immersive_cam_draw_dot = "1",
 	cl_immersive_cam_dot_size = "3",
+	cl_immersive_cam_dot_style = "0",
 	cl_immersive_cam_znear = "2.0",
 	cl_immersive_cam_hide_head = "1",
 	cl_immersive_cam_hide_viewmodel = "1",
@@ -35,15 +47,95 @@ local CL_DEFAULTS = {
 	cl_immersive_cam_wind_rush = "0",
 }
 
--- Saved locally, userinfo = false to avoid unnecessary client-to-server replication
+local CL_PRESETS = {
+	comfort = {
+		realism = "0",
+		intensity = "0.5",
+		smooth = "25",
+		transition = "6",
+		znear = "2.0",
+		roll_lean = "0",
+		landing_dip = "0",
+		breathing = "0",
+		gforce = "0",
+		footstep_bob = "0",
+		speed_fov = "0",
+		flinch = "0",
+		saccades = "0",
+		heartbeat = "0",
+		wind_rush = "0",
+	},
+	tactical = {
+		realism = "1",
+		intensity = "0.75",
+		smooth = "20",
+		transition = "6",
+		znear = "2.0",
+		roll_lean = "0",
+		landing_dip = "1",
+		breathing = "1",
+		gforce = "0",
+		footstep_bob = "1",
+		speed_fov = "0",
+		flinch = "1",
+		saccades = "0",
+		heartbeat = "1",
+		wind_rush = "0",
+	},
+	bodycam = {
+		realism = "1",
+		intensity = "1.0",
+		smooth = "14",
+		transition = "4.5",
+		znear = "2.0",
+		roll_lean = "1",
+		landing_dip = "1",
+		breathing = "1",
+		gforce = "1",
+		footstep_bob = "1",
+		speed_fov = "1",
+		flinch = "1",
+		saccades = "1",
+		heartbeat = "1",
+		wind_rush = "1",
+	},
+}
+
+-- Saved locally; userinfo = false avoids unnecessary client-to-server replication
 local CL_CVARS = {
+	enable = CreateClientConVar(
+		"cl_immersive_cam_enable", CL_DEFAULTS.cl_immersive_cam_enable, true, false,
+		"Enable or disable Immersive Camera 2 locally"
+	),
+	ads_mode = CreateClientConVar(
+		"cl_immersive_cam_ads_mode", CL_DEFAULTS.cl_immersive_cam_ads_mode, true, false,
+		"ADS mode (0 = Server default, 1 = Keep immersive, 2 = Custom ADS offset)",
+		BOUNDS.ads_mode_min, BOUNDS.ads_mode_max
+	),
+	ads_offset_x = CreateClientConVar(
+		"cl_immersive_cam_ads_offset_x", CL_DEFAULTS.cl_immersive_cam_ads_offset_x, true, false,
+		"ADS camera forward/backward offset", BOUNDS.ads_offset_min, BOUNDS.ads_offset_max
+	),
+	ads_offset_y = CreateClientConVar(
+		"cl_immersive_cam_ads_offset_y", CL_DEFAULTS.cl_immersive_cam_ads_offset_y, true, false,
+		"ADS camera left/right offset", BOUNDS.ads_offset_min, BOUNDS.ads_offset_max
+	),
+	ads_offset_z = CreateClientConVar(
+		"cl_immersive_cam_ads_offset_z", CL_DEFAULTS.cl_immersive_cam_ads_offset_z, true, false,
+		"ADS camera up/down offset", BOUNDS.ads_offset_min, BOUNDS.ads_offset_max
+	),
 	realism = CreateClientConVar(
 		"cl_immersive_cam_realism", CL_DEFAULTS.cl_immersive_cam_realism, true, false,
-		"Full Realism: apply subtle head bone orientation delta"
+		"Apply filtered head bone orientation delta"
+	),
+	intensity = CreateClientConVar(
+		"cl_immersive_cam_intensity", CL_DEFAULTS.cl_immersive_cam_intensity, true, false,
+		"Master multiplier for procedural camera motion",
+		BOUNDS.intensity_min, BOUNDS.intensity_max
 	),
 	smooth = CreateClientConVar(
 		"cl_immersive_cam_smooth", CL_DEFAULTS.cl_immersive_cam_smooth, true, false,
-		"Camera smoothing rate", BOUNDS.smooth_min, BOUNDS.smooth_max
+		"Head tracking smoothing rate", BOUNDS.smooth_min, BOUNDS.smooth_max
 	),
 	transition = CreateClientConVar(
 		"cl_immersive_cam_transition", CL_DEFAULTS.cl_immersive_cam_transition, true, false,
@@ -67,19 +159,25 @@ local CL_CVARS = {
 	),
 	draw_dot = CreateClientConVar(
 		"cl_immersive_cam_draw_dot", CL_DEFAULTS.cl_immersive_cam_draw_dot, true, false,
-		"Draw center crosshair dot"
+		"Draw center aiming dot"
 	),
 	dot_size = CreateClientConVar(
 		"cl_immersive_cam_dot_size", CL_DEFAULTS.cl_immersive_cam_dot_size, true, false,
-		"Center crosshair dot size in pixels", BOUNDS.dot_size_min, BOUNDS.dot_size_max
+		"Aiming dot size in pixels", BOUNDS.dot_size_min, BOUNDS.dot_size_max
+	),
+	dot_style = CreateClientConVar(
+		"cl_immersive_cam_dot_style", CL_DEFAULTS.cl_immersive_cam_dot_style, true, false,
+		"Aiming dot color (0 = White, 1 = Green, 2 = Amber, 3 = Cyan, 4 = Red)",
+		BOUNDS.dot_style_min, BOUNDS.dot_style_max
 	),
 	znear = CreateClientConVar(
 		"cl_immersive_cam_znear", CL_DEFAULTS.cl_immersive_cam_znear, true, false,
-		"Camera near clip plane (ZNear)", BOUNDS.znear_min, BOUNDS.znear_max
+		"Camera near clip plane (raise to clip chest, lower for close hands)",
+		BOUNDS.znear_min, BOUNDS.znear_max
 	),
 	hide_head = CreateClientConVar(
 		"cl_immersive_cam_hide_head", CL_DEFAULTS.cl_immersive_cam_hide_head, true, false,
-		"Hide head bone in first-person render pass"
+		"Hide head subtree in first-person render pass"
 	),
 	hide_viewmodel = CreateClientConVar(
 		"cl_immersive_cam_hide_viewmodel", CL_DEFAULTS.cl_immersive_cam_hide_viewmodel, true, false,
@@ -87,7 +185,7 @@ local CL_CVARS = {
 	),
 	roll_lean = CreateClientConVar(
 		"cl_immersive_cam_roll_lean", CL_DEFAULTS.cl_immersive_cam_roll_lean, true, false,
-		"Roll and tilt camera into turns and strafing"
+		"Roll camera into turns and strafing"
 	),
 	landing_dip = CreateClientConVar(
 		"cl_immersive_cam_landing_dip", CL_DEFAULTS.cl_immersive_cam_landing_dip, true, false,
@@ -95,7 +193,7 @@ local CL_CVARS = {
 	),
 	breathing = CreateClientConVar(
 		"cl_immersive_cam_breathing", CL_DEFAULTS.cl_immersive_cam_breathing, true, false,
-		"Organic breathing idle sway"
+		"Breathing camera sway (stronger while standing still)"
 	),
 	gforce = CreateClientConVar(
 		"cl_immersive_cam_gforce", CL_DEFAULTS.cl_immersive_cam_gforce, true, false,
@@ -107,7 +205,7 @@ local CL_CVARS = {
 	),
 	speed_fov = CreateClientConVar(
 		"cl_immersive_cam_speed_fov", CL_DEFAULTS.cl_immersive_cam_speed_fov, true, false,
-		"Dynamic sprint speed FOV expansion"
+		"Dynamic sprint and fall FOV expansion"
 	),
 	flinch = CreateClientConVar(
 		"cl_immersive_cam_flinch", CL_DEFAULTS.cl_immersive_cam_flinch, true, false,
@@ -115,30 +213,105 @@ local CL_CVARS = {
 	),
 	saccades = CreateClientConVar(
 		"cl_immersive_cam_saccades", CL_DEFAULTS.cl_immersive_cam_saccades, true, false,
-		"Organic micro eye saccades while resting"
+		"Micro eye shifts at low movement speeds"
 	),
 	heartbeat = CreateClientConVar(
 		"cl_immersive_cam_heartbeat", CL_DEFAULTS.cl_immersive_cam_heartbeat, true, false,
-		"Tunnel vision, vignette, and heartbeat pulse at low health"
+		"Vignette and heartbeat pulse at 25 HP or lower"
 	),
 	wind_rush = CreateClientConVar(
 		"cl_immersive_cam_wind_rush", CL_DEFAULTS.cl_immersive_cam_wind_rush, true, false,
-		"Dynamic atmospheric wind rushing sound at high speeds or falling"
+		"Dynamic wind rushing sound at high speeds or falling"
 	),
 }
 
 local CFG = {}
-local isResetting = false
+local userBlacklist = {}
+local isBatching = false
 local lastSyncedFlinch = nil
+local nextFlinchSyncAt = 0
+local pendingFlinchTimer = "IC2_FlinchSubFlush"
+local nextSvSendAt = {}
+local pendingSvTimer = "IC2_SvSendFlush_"
+local MAX_BLACKLIST_BYTES = 262144
+local MAX_CLASS_LEN = 128
+
+local function isValidWeaponClass(class)
+	return isstring(class) and #class > 0 and #class <= MAX_CLASS_LEN and not string.find(class, "[%c%s]")
+end
 
 I.CL_DEFAULTS = CL_DEFAULTS
-I.CL_CVARS = CL_CVARS
 I.CFG = CFG
 
-local function refreshClientConfig(force)
-	if isResetting and not force then return end
+local function loadUserBlacklist()
+	userBlacklist = {}
+	if not file.Exists(BLACKLIST_PATH, "DATA") then return end
+	local fsize = file.Size(BLACKLIST_PATH, "DATA")
+	if not fsize or fsize <= 0 or fsize > MAX_BLACKLIST_BYTES then return end
 
+	local raw = file.Read(BLACKLIST_PATH, "DATA")
+	if not raw or raw == "" then return end
+
+	local parsed = util.JSONToTable(raw)
+	if not istable(parsed) then return end
+
+	for class, enabled in pairs(parsed) do
+		if isValidWeaponClass(class) and enabled == true then
+			userBlacklist[class] = true
+		end
+	end
+end
+
+local function saveUserBlacklist()
+	if not file.IsDir("ic2", "DATA") then
+		file.CreateDir("ic2")
+	end
+
+	file.Write(BLACKLIST_PATH, util.TableToJSON(userBlacklist, true) or "{}")
+end
+
+function I.IsWeaponUserBlacklisted(class)
+	return isstring(class) and userBlacklist[class] == true
+end
+
+function I.SetWeaponBlacklisted(class, blocked)
+	if not isValidWeaponClass(class) then return false end
+
+	userBlacklist[class] = blocked and true or nil
+	saveUserBlacklist()
+
+	return userBlacklist[class] == true
+end
+
+function I.ToggleWeaponBlacklist(class)
+	if not isValidWeaponClass(class) then return false end
+
+	return I.SetWeaponBlacklisted(class, not userBlacklist[class])
+end
+
+function IC2.BlacklistWeapon(class, blocked)
+	if not isValidWeaponClass(class) then return false end
+	if blocked == nil then
+		return I.ToggleWeaponBlacklist(class)
+	end
+
+	return I.SetWeaponBlacklisted(class, tobool(blocked))
+end
+
+function IC2.IsWeaponBlacklisted(class)
+	return I.IsWeaponUserBlacklisted(class)
+end
+
+local function refreshClientConfig(force)
+	if isBatching and not force then return end
+
+	CFG.enable = CL_CVARS.enable:GetBool()
+	CFG.ads_mode = math_Clamp(CL_CVARS.ads_mode:GetInt(), BOUNDS.ads_mode_min, BOUNDS.ads_mode_max)
+	CFG.ads_offset_x = math_Clamp(CL_CVARS.ads_offset_x:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
+	CFG.ads_offset_y = math_Clamp(CL_CVARS.ads_offset_y:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
+	CFG.ads_offset_z = math_Clamp(CL_CVARS.ads_offset_z:GetFloat(), BOUNDS.ads_offset_min, BOUNDS.ads_offset_max)
 	CFG.realism = CL_CVARS.realism:GetBool()
+	CFG.intensity = math_Clamp(CL_CVARS.intensity:GetFloat(), BOUNDS.intensity_min, BOUNDS.intensity_max)
 	CFG.smooth = math_Clamp(CL_CVARS.smooth:GetFloat(), BOUNDS.smooth_min, BOUNDS.smooth_max)
 	CFG.transition = math_Clamp(CL_CVARS.transition:GetFloat(), BOUNDS.transition_min, BOUNDS.transition_max)
 	CFG.fov_scale = math_Clamp(CL_CVARS.fov_scale:GetFloat(), BOUNDS.fov_scale_min, BOUNDS.fov_scale_max)
@@ -147,6 +320,7 @@ local function refreshClientConfig(force)
 	CFG.offset_z = math_Clamp(CL_CVARS.offset_z:GetFloat(), BOUNDS.offset_min, BOUNDS.offset_max)
 	CFG.draw_dot = CL_CVARS.draw_dot:GetBool()
 	CFG.dot_size = math_Clamp(CL_CVARS.dot_size:GetInt(), BOUNDS.dot_size_min, BOUNDS.dot_size_max)
+	CFG.dot_style = math_Clamp(CL_CVARS.dot_style:GetInt(), BOUNDS.dot_style_min, BOUNDS.dot_style_max)
 	CFG.znear = math_Clamp(CL_CVARS.znear:GetFloat(), BOUNDS.znear_min, BOUNDS.znear_max)
 	CFG.hide_head = CL_CVARS.hide_head:GetBool()
 	CFG.hide_viewmodel = CL_CVARS.hide_viewmodel:GetBool()
@@ -163,55 +337,85 @@ local function refreshClientConfig(force)
 	CFG.wind_rush = CL_CVARS.wind_rush:GetBool()
 end
 
-local function syncFlinchSub(force)
+local function flushFlinchSub(force)
+	if not IsValid(LocalPlayer()) then return end
+
 	local enabled = CL_CVARS.flinch:GetBool()
 	if not force and lastSyncedFlinch == enabled then return end
 	lastSyncedFlinch = enabled
+	nextFlinchSyncAt = CurTime() + 0.3
 
 	net.Start(NET.SET_FLINCH_SUB)
 		net.WriteBool(enabled)
 	net.SendToServer()
 end
 
-function I.RefreshClientConfig()
-	refreshClientConfig(false)
+local function syncFlinchSub(force)
+	local now = CurTime()
+	if force and now >= nextFlinchSyncAt then
+		timer.Remove(pendingFlinchTimer)
+		flushFlinchSub(true)
+		return
+	end
+
+	local delay = math.max(0.3, nextFlinchSyncAt - now)
+	timer.Create(pendingFlinchTimer, delay, 1, function()
+		flushFlinchSub(force)
+	end)
 end
 
 function I.ResetClientConfigBatch()
-	isResetting = true
+	isBatching = true
 
-	for cvarName, defaultVal in pairs(CL_DEFAULTS) do
-		RunConsoleCommand(cvarName, defaultVal)
+	for _, cvar in pairs(CL_CVARS) do
+		cvar:Revert()
 	end
 
-	CFG.realism = true
-	CFG.smooth = 15
-	CFG.transition = 4
-	CFG.fov_scale = 1.0
-	CFG.offset_x = 0
-	CFG.offset_y = 0
-	CFG.offset_z = 0
-	CFG.draw_dot = true
-	CFG.dot_size = 3
-	CFG.znear = 2.0
-	CFG.hide_head = true
-	CFG.hide_viewmodel = true
-	CFG.roll_lean = false
-	CFG.landing_dip = true
-	CFG.breathing = false
-	CFG.gforce = false
-	CFG.footstep_bob = false
-	CFG.speed_fov = false
-	CFG.flinch = false
-	CFG.saccades = false
-	CFG.heartbeat = false
-	CFG.wind_rush = false
+	isBatching = false
+	refreshClientConfig(true)
+	syncFlinchSub(false)
+end
 
-	timer.Create("IC2_ResetClientConfigBatch", 0.05, 1, function()
-		isResetting = false
-		refreshClientConfig(true)
-		syncFlinchSub(false)
-	end)
+function I.ApplyClientPreset(presetKey)
+	local preset = CL_PRESETS[presetKey]
+	if not preset then return false end
+
+	isBatching = true
+	for key, strVal in pairs(preset) do
+		local cvar = CL_CVARS[key]
+		if cvar then
+			cvar:SetString(strVal)
+		end
+	end
+	isBatching = false
+
+	refreshClientConfig(true)
+	syncFlinchSub(false)
+
+	return true
+end
+
+local function dispatchServerConVar(spec, valType, normalized)
+	if game.SinglePlayer() then
+		if valType == SV_CVAR_TYPES.bool then
+			RunConsoleCommand(spec.name, normalized and "1" or "0")
+		else
+			RunConsoleCommand(spec.name, tostring(normalized))
+		end
+		return
+	end
+
+	net.Start(NET.SET_SV_CVAR)
+		net.WriteString(spec.name)
+		net.WriteUInt(valType, 2)
+		if valType == SV_CVAR_TYPES.bool then
+			net.WriteBool(normalized)
+		elseif valType == SV_CVAR_TYPES.int then
+			net.WriteInt(normalized, 32)
+		elseif valType == SV_CVAR_TYPES.float then
+			net.WriteFloat(normalized)
+		end
+	net.SendToServer()
 end
 
 function I.SendServerConVar(cvarName, value)
@@ -221,69 +425,72 @@ function I.SendServerConVar(cvarName, value)
 	local valType = SV_CVAR_TYPES[spec.type]
 	if valType == nil then return end
 
+	local normalized
 	if valType == SV_CVAR_TYPES.bool then
-		local boolVal = value == true or value == 1 or value == "1"
-		if game.SinglePlayer() then
-			RunConsoleCommand(spec.name, boolVal and "1" or "0")
-		else
-			net.Start(NET.SET_SV_CVAR)
-				net.WriteString(spec.name)
-				net.WriteUInt(valType, 2)
-				net.WriteBool(boolVal)
-			net.SendToServer()
+		normalized = value == true or value == 1 or value == "1"
+	else
+		local numVal = tonumber(value)
+		if not isFiniteNumber(numVal) then return end
+		if spec.min ~= nil and spec.max ~= nil then
+			numVal = math_Clamp(numVal, spec.min, spec.max)
 		end
+		normalized = valType == SV_CVAR_TYPES.int and math_Round(numVal) or numVal
+	end
 
+	-- Match server CurTime() cooldown clock so host_timescale < 1 never drops updates
+	local now = CurTime()
+	local readyAt = nextSvSendAt[spec.name] or 0
+	local timerKey = pendingSvTimer .. spec.name
+	if now >= readyAt and not timer.Exists(timerKey) then
+		nextSvSendAt[spec.name] = now + 0.08
+		dispatchServerConVar(spec, valType, normalized)
 		return
 	end
 
-	local numVal = tonumber(value)
-	if not numVal or numVal ~= numVal or numVal == math_huge or numVal == -math_huge then
-		return
-	end
-
-	if spec.min ~= nil and spec.max ~= nil then
-		numVal = math_Clamp(numVal, spec.min, spec.max)
-	end
-
-	if valType == SV_CVAR_TYPES.int then
-		numVal = math_Round(numVal)
-		if game.SinglePlayer() then
-			RunConsoleCommand(spec.name, tostring(numVal))
-		else
-			net.Start(NET.SET_SV_CVAR)
-				net.WriteString(spec.name)
-				net.WriteUInt(valType, 2)
-				net.WriteInt(numVal, 32)
-			net.SendToServer()
-		end
-	elseif valType == SV_CVAR_TYPES.float then
-		if game.SinglePlayer() then
-			RunConsoleCommand(spec.name, tostring(numVal))
-		else
-			net.Start(NET.SET_SV_CVAR)
-				net.WriteString(spec.name)
-				net.WriteUInt(valType, 2)
-				net.WriteFloat(numVal)
-			net.SendToServer()
-		end
-	end
+	timer.Create(timerKey, math.max(0.08, readyAt - now), 1, function()
+		nextSvSendAt[spec.name] = CurTime() + 0.08
+		dispatchServerConVar(spec, valType, normalized)
+	end)
 end
 
+hook.Add("ShutDown", "IC2_CfgTimersCleanup", function()
+	timer.Remove(pendingFlinchTimer)
+	for name in pairs(SV_CVAR_BY_NAME) do
+		timer.Remove(pendingSvTimer .. name)
+	end
+end)
+
+loadUserBlacklist()
 refreshClientConfig(true)
 
 for _, cvar in pairs(CL_CVARS) do
-	cvars.AddChangeCallback(cvar:GetName(), I.RefreshClientConfig, "IC2_CfgSync")
+	cvars.AddChangeCallback(cvar:GetName(), function()
+		refreshClientConfig(false)
+	end, "IC2_CfgSync")
 end
 
 cvars.AddChangeCallback("cl_immersive_cam_flinch", function()
-	if isResetting then return end
+	if isBatching then return end
 	syncFlinchSub(false)
 end, "IC2_FlinchSubSync")
 
 hook.Add("InitPostEntity", "IC2_FlinchSubInit", function()
-	if CL_CVARS.flinch:GetBool() then
+	syncFlinchSub(true)
+end)
+
+hook.Add("OnReloaded", "IC2_FlinchSubReload", function()
+	if IsValid(LocalPlayer()) then
 		syncFlinchSub(true)
-	else
-		lastSyncedFlinch = false
 	end
 end)
+
+net.Receive(NET.FLINCH_RESYNC, function()
+	syncFlinchSub(true)
+end)
+
+concommand.Add("ic2_toggle", function()
+	local nextVal = not CL_CVARS.enable:GetBool()
+	CL_CVARS.enable:SetBool(nextVal)
+	refreshClientConfig(true)
+	print("[IC2] Local camera:", nextVal and "enabled" or "disabled")
+end, nil, "Toggle Immersive Camera 2 locally")

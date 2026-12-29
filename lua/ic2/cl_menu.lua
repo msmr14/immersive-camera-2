@@ -1,155 +1,230 @@
 local I = IC2._I
+local isAdminForConfig = I.IsAdminForConfig
 
 local SYNC_INTERVAL = 0.25
 local SLIDER_DEBOUNCE_DELAY = 0.12
 local EDIT_SYNC_GRACE = 0.55
-local RESET_REBUILD_DELAY = 0.08
 local VERSION_COLOR = Color(90, 90, 90, 220)
+local nextStateId = 0
+local activeMenuFrame = nil
+local camiHasAccess = false
+local nextCamiCheck = 0
+local shuttingDown = false
+
+hook.Add("ShutDown", "IC2_MenuShutDown", function()
+	shuttingDown = true
+end)
 
 local LOCALES = {
 	en = {
 		Cat = "Immersive",
 		Name = "Camera Settings",
 		Header = "Immersive Camera 2",
+		PresetGroup = "Quick Presets",
+		PresetComfort = "Comfort (Low Motion)",
+		PresetTactical = "Tactical (Ground Branch)",
+		PresetBodycam = "Bodycam (All Effects)",
+		BlacklistGroup = "Weapon Blacklist",
+		BlacklistNone = "No active weapon equipped.",
+		BlacklistAdd = "Blacklist Current Weapon: ",
+		BlacklistRemove = "Remove from Blacklist: ",
 		ServerGroup = "Server Settings",
-		ServerHint = "Server settings can only be changed in Singleplayer, by the Host, or by SuperAdmins.",
+		ServerHint = "Server settings require Singleplayer, Host, SuperAdmin, or CAMI IC2_Config.",
 		Global = "Global Enable",
-		GlobalDesc = "Enable or disable Immersive Camera 2 globally.",
+		GlobalDesc = "Enable or disable Immersive Camera 2 for all players.",
 		ADS = "Disable on ADS",
-		ADSDesc = "Blend to default camera when aiming down sights (ARC9, ArcCW, TFA, CW2, MW, M9K).",
+		ADSDesc = "Return to default camera while aiming (ARC9, TacRP, ArcCW, TFA, CW2, MW, FAS2, Crossbow).",
 		HandsOnly = "Hands / Fists Only",
-		HandsOnlyDesc = "Activate immersive camera only while holding hands or fists.",
-		HandsMaxMass = "Hands Max Carry Mass (kg)",
-		HandsMaxMassDesc = "Maximum prop weight players can pick up with IC2 Hands.",
+		HandsOnlyDesc = "Activate immersive camera only while holding hands, fists, keys, or unarmed SWEPs.",
+		HandsMaxMass = "Hands Max Prop Mass (kg)",
+		HandsMaxMassDesc = "Max prop mass for IC2 Hands (ragdolls allow 1.6x this limit).",
 		HandsLoadout = "Auto-Give IC2 Hands on Spawn",
-		HandsLoadoutDesc = "Automatically equip players with IC2 Hands on spawn.",
+		HandsLoadoutDesc = "Automatically give players the Hands SWEP on spawn.",
 		HandsLoadoutOff = "Off",
 		HandsLoadoutSandbox = "Sandbox Only",
 		HandsLoadoutAll = "All Gamemodes",
 		HandsAllowPush = "Allow Player Push (Shift + LMB)",
-		HandsAllowPushDesc = "Allow pushing other players using IC2 Hands.",
-		HandsDoorKick = "Allow Door Kick",
-		HandsDoorKickDesc = "Allow kicking open closed doors with IC2 Hands.",
+		HandsAllowPushDesc = "Allow shoving other players in passive Hands mode.",
+		HandsAllowCombat = "Allow Fist Combat Damage",
+		HandsAllowCombatDesc = "Allow combat-mode punches to deal damage with IC2 Hands.",
+		HandsDoorKick = "Allow Door Punch Open",
+		HandsDoorKickDesc = "Allow punching unlocked rotating doors open in combat mode.",
+		ResetServer = "Reset Server Settings",
+		ResetServerConfirm = "Reset all IC2 server ConVars to their default values?",
 		ViewGroup = "Camera & Visibility",
-		Realism = "Full Realism (Head Rotation)",
-		RealismDesc = "Blend organic head bone tilt on top of your aim. Uncheck to stabilize rotation.",
+		LocalEnable = "Enable Locally",
+		LocalEnableDesc = "Toggle Immersive Camera 2 for yourself (console: ic2_toggle).",
+		ADSMode = "ADS Camera Mode",
+		ADSModeDesc = "Override how ADS behaves locally (use Custom ADS Offset to fix ArcCW side shift).",
+		ADSModeDefault = "Follow Server Setting",
+		ADSModeKeep = "Keep Immersive (Hip Offset)",
+		ADSModeOffset = "Immersive with ADS Offset",
+		Realism = "Head Orientation Delta",
+		RealismDesc = "Blend filtered head bone tilt over your aim. Disable to lock the horizon flat.",
 		HideHead = "Hide Player Head",
-		HideHeadDesc = "Hides head only in first-person pass (keeps shadows and mirrors intact). Uncheck for JMod helmets.",
+		HideHeadDesc = "Hides the head subtree in first-person only (keeps shadows). Disable for JMod helmets.",
 		HideVM = "Hide Weapon Viewmodel",
-		HideVMDesc = "Hides floating 1st-person viewmodel so you see your 3D body. Automatically pauses for VManip.",
-		DrawDot = "Draw Center Dot",
-		DrawDotDesc = "Draw a crisp world-aligned aiming dot.",
+		HideVMDesc = "Hides duplicate 1st-person viewmodel (auto-pauses for VManip).",
+		DrawDot = "Draw Aiming Dot",
+		DrawDotDesc = "Draw a distance-smoothed world-aligned aiming dot.",
 		DotSize = "Dot Size",
 		DotSizeDesc = "Size of the aiming dot in pixels.",
-		RealismGroup = "Realism & Dynamics",
+		DotStyle = "Dot Color",
+		DotWhite = "White",
+		DotGreen = "Green",
+		DotAmber = "Amber",
+		DotCyan = "Cyan",
+		DotRed = "Red",
+		RealismGroup = "Motion & Dynamics",
+		Intensity = "Master Motion Intensity",
+		IntensityDesc = "Scales all procedural camera motion effects (0 = off, 1 = normal).",
 		LandingDip = "Landing Impact Shock",
-		LandingDipDesc = "Smooth shock absorption dip when hitting the ground.",
+		LandingDipDesc = "Smooth shock absorption dip when landing on the ground.",
 		RollLean = "Dynamic Lean & Roll",
-		RollLeanDesc = "Camera rolls naturally into turns and strafes.",
-		Breathing = "Organic Breathing Sway",
-		BreathingDesc = "Subtle idle chest breathing motion.",
+		RollLeanDesc = "Camera rolls into turns and strafes.",
+		Breathing = "Breathing Sway",
+		BreathingDesc = "Subtle chest breathing motion (stronger while standing still).",
 		GForce = "Neck Inertia (G-Force)",
-		GForceDesc = "Camera pitches subtly under real forward acceleration and braking.",
-		FootstepBob = "Cadence Footstep Bob",
-		FootstepBobDesc = "Rhythmic step motion synchronized with movement speed.",
-		SpeedFOV = "Dynamic Sprint FOV",
-		SpeedFOVDesc = "Subtle field of view expansion during high-speed movement or falling.",
+		GForceDesc = "Camera pitches subtly under acceleration and braking.",
+		FootstepBob = "Footstep Bob",
+		FootstepBobDesc = "Step motion synchronized with ground movement speed.",
+		SpeedFOV = "Dynamic Sprint/Fall FOV",
+		SpeedFOVDesc = "Subtle FOV expansion during high-speed movement or falling.",
 		Flinch = "Directional Damage Flinch",
 		FlinchDesc = "Camera recoils away from incoming damage direction.",
 		Saccades = "Micro Eye Saccades",
-		SaccadesDesc = "Subtle idle eye focus shifts while standing still.",
+		SaccadesDesc = "Subtle eye focus shifts at low movement speeds.",
 		Heartbeat = "Critical Health Pulse",
-		HeartbeatDesc = "Tunnel vision, crimson vignette, and heartbeat pulse below 25 HP.",
+		HeartbeatDesc = "Crimson vignette and heartbeat pulse at 25 HP or lower.",
 		WindRush = "Velocity Wind Rush",
-		WindRushDesc = "Dynamic looped wind rushing audio at high speeds or falling.",
+		WindRushDesc = "Dynamic wind rushing audio at high speeds or falling.",
 		TuningGroup = "Tuning & Offsets",
 		Smooth = "Camera Smoothing",
-		SmoothDesc = "Higher = snappier camera. Lower = smoother.",
+		SmoothDesc = "Higher = snappier & less sickness. Lower = heavier lag.",
 		Transition = "Transition Speed",
 		TransitionDesc = "How fast the camera blends in and out.",
 		FovScale = "FOV Scale",
-		FovScaleDesc = "Multiplier applied to camera FOV (1.0 = default).",
+		FovScaleDesc = "Multiplier applied to camera FOV (0.70 - 1.40, 1.0 = default).",
 		ZNear = "Near Clip (ZNear)",
-		ZNearDesc = "Near clip plane distance. Lower if seeing inside your chest; higher reduces Z-fighting.",
+		ZNearDesc = "Increase to clip away chest interior; decrease to keep close hands visible.",
 		OffsetX = "Offset X (Forward/Back)",
-		OffsetXDesc = "Moves the camera forward or backward.",
+		OffsetXDesc = "Forward/back offset added on top of the +2u eye base offset.",
 		OffsetY = "Offset Y (Left/Right)",
 		OffsetYDesc = "Moves the camera left or right.",
 		OffsetZ = "Offset Z (Up/Down)",
 		OffsetZDesc = "Moves the camera up or down.",
+		ADSOffsetX = "ADS Offset X",
+		ADSOffsetY = "ADS Offset Y",
+		ADSOffsetZ = "ADS Offset Z",
 		Reset = "Reset Client Settings",
+		ResetConfirm = "Reset all IC2 client settings to default values?",
+		Yes = "Yes",
+		Cancel = "Cancel",
 	},
 	ru = {
 		Cat = "Иммерсивность",
 		Name = "Настройки камеры",
 		Header = "Immersive Camera 2",
+		PresetGroup = "Быстрые пресеты",
+		PresetComfort = "Комфорт (без укачивания)",
+		PresetTactical = "Тактика (Ground Branch)",
+		PresetBodycam = "Бодикам (все эффекты)",
+		BlacklistGroup = "Чёрный список оружия",
+		BlacklistNone = "Оружие не выбрано.",
+		BlacklistAdd = "В чёрный список: ",
+		BlacklistRemove = "Убрать из чёрного списка: ",
 		ServerGroup = "Серверные настройки",
-		ServerHint = "Серверные настройки доступны в одиночной игре, хосту сервера или SuperAdmin.",
+		ServerHint = "Для изменения нужны одиночная игра, хост сервера, SuperAdmin или право CAMI.",
 		Global = "Включить глобально",
-		GlobalDesc = "Включить или выключить модификацию глобально.",
+		GlobalDesc = "Включает или выключает Immersive Camera 2 для всех игроков.",
 		ADS = "Отключать в прицеле (ADS)",
-		ADSDesc = "Плавно возвращает обычную камеру в прицеле (ARC9, ArcCW, TFA, CW2, MW, M9K).",
+		ADSDesc = "Возвращает обычную камеру в прицеле (ARC9, TacRP, ArcCW, TFA, CW2, MW, FAS2, арбалет).",
 		HandsOnly = "Только с руками / кулаками",
-		HandsOnlyDesc = "Включать иммерсивную камеру только когда в руках кулаки или руки.",
-		HandsMaxMass = "Макс. вес переноски рук (кг)",
-		HandsMaxMassDesc = "Максимальная масса пропов, которые можно поднимать руками IC2.",
-		HandsLoadout = "Выдавать руки IC2 при спавне",
-		HandsLoadoutDesc = "Автоматически выдавать игрокам оружие IC2 Hands при возрождении.",
+		HandsOnlyDesc = "Включает камеру только, когда в руках кулаки, руки, ключи или unarmed SWEP.",
+		HandsMaxMass = "Макс. масса пропа для рук (кг)",
+		HandsMaxMassDesc = "Максимальная масса пропа для IC2 Hands (для рэгдоллов предел 1.6x).",
+		HandsLoadout = "Выдавать IC2 Hands при спавне",
+		HandsLoadoutDesc = "Автоматически выдаёт игрокам оружие Hands при спавне.",
 		HandsLoadoutOff = "Выкл",
 		HandsLoadoutSandbox = "Только Sandbox",
 		HandsLoadoutAll = "Все режимы",
-		HandsAllowPush = "Разрешить толчок (Shift + ЛКМ)",
-		HandsAllowPushDesc = "Разрешить отталкивать других игроков руками IC2.",
-		HandsDoorKick = "Разрешить выбивание дверей",
-		HandsDoorKickDesc = "Разрешить открывать закрытые двери ударом рук IC2.",
+		HandsAllowPush = "Толчок игроков (Shift + ЛКМ)",
+		HandsAllowPushDesc = "Разрешает отталкивать других игроков в пассивном режиме рук.",
+		HandsAllowCombat = "Урон в боевом режиме рук",
+		HandsAllowCombatDesc = "Разрешает ударам кулаками в боевом режиме наносить урон.",
+		HandsDoorKick = "Открывать двери ударом",
+		HandsDoorKickDesc = "Разрешает открывать незапертые поворотные двери ударом в боевом режиме.",
+		ResetServer = "Сбросить серверные настройки",
+		ResetServerConfirm = "Сбросить все серверные ConVar IC2 к значениям по умолчанию?",
 		ViewGroup = "Камера и видимость",
-		Realism = "Полный реализм (наклон головы)",
-		RealismDesc = "Накладывает живой наклон кости головы поверх обзора. Выключите для стабилизации.",
+		LocalEnable = "Включить локально",
+		LocalEnableDesc = "Локальный выключатель Immersive Camera 2 (консоль: ic2_toggle).",
+		ADSMode = "Режим камеры в прицеле (ADS)",
+		ADSModeDesc = "Локальное поведение в ADS (отдельный офсет помогает с ArcCW).",
+		ADSModeDefault = "По настройке сервера",
+		ADSModeKeep = "Оставлять камеру (офсет бедра)",
+		ADSModeOffset = "Отдельный ADS-офсет",
+		Realism = "Наклон от кости головы",
+		RealismDesc = "Накладывает сглаженный наклон головы. Выключите для строгого горизонта.",
 		HideHead = "Скрывать голову игрока",
-		HideHeadDesc = "Скрывает голову только от 1-го лица (тень и зеркала сохраняются). Отключите для шлемов JMod.",
+		HideHeadDesc = "Скрывает поддерево головы от 1-го лица (тени сохраняются). Отключите для JMod.",
 		HideVM = "Скрывать Viewmodel оружия",
-		HideVMDesc = "Скрывает дублирующиеся руки от 1-го лица (автоматически уступает VManip).",
+		HideVMDesc = "Скрывает дублирующийся Viewmodel (автоматически уступает VManip).",
 		DrawDot = "Показывать точку прицела",
-		DrawDotDesc = "Рисует аккуратную точку в реальной точке прицеливания.",
+		DrawDotDesc = "Рисует сглаженную по дистанции мировую точку прицеливания.",
 		DotSize = "Размер точки",
 		DotSizeDesc = "Размер точки прицела в пикселях.",
-		RealismGroup = "Реализм и динамика",
+		DotStyle = "Цвет точки",
+		DotWhite = "Белый",
+		DotGreen = "Зелёный",
+		DotAmber = "Янтарный",
+		DotCyan = "Голубой",
+		DotRed = "Красный",
+		RealismGroup = "Движение и динамика",
+		Intensity = "Общая интенсивность эффектов",
+		IntensityDesc = "Масштаб всех процедурных эффектов камеры (0 = выкл, 1 = норма).",
 		LandingDip = "Амортизация при приземлении",
-		LandingDipDesc = "Плавное проседание камеры при приземлении с высоты.",
-		RollLean = "Наклон при поворотах и стрейфе",
-		RollLeanDesc = "Естественный крен камеры при поворотах и боковом движении.",
-		Breathing = "Органическое дыхание",
-		BreathingDesc = "Мягкое покачивание от дыхания в покое.",
+		LandingDipDesc = "Плавное проседание камеры при приземлении на землю.",
+		RollLean = "Крен при поворотах и стрейфе",
+		RollLeanDesc = "Наклон камеры при поворотах и боковом движении.",
+		Breathing = "Покачивание от дыхания",
+		BreathingDesc = "Лёгкое дыхание камеры (сильнее в неподвижном состоянии).",
 		GForce = "Инерция шеи (перегрузки)",
-		GForceDesc = "Отклонение головы при реальном разгоне и резком торможении.",
-		FootstepBob = "Анатомический шаг",
-		FootstepBobDesc = "Ритмичное смещение камеры, синхронизированное со скоростью бега.",
-		SpeedFOV = "Динамический FOV при спринте",
-		SpeedFOVDesc = "Лёгкое расширение угла обзора на высокой скорости и при падении.",
-		Flinch = "Направленный шок от урона",
-		FlinchDesc = "Отдача камеры в сторону от источника полученного урона.",
+		GForceDesc = "Отклонение камеры при ускорении и торможении.",
+		FootstepBob = "Покачивание при шаге",
+		FootstepBobDesc = "Ритмичное смещение камеры в такт скорости движения.",
+		SpeedFOV = "Динамический FOV скорости",
+		SpeedFOVDesc = "Расширение поля зрения при быстром движении и падении.",
+		Flinch = "Отдача камеры от урона",
+		FlinchDesc = "Отклонение камеры в сторону от источника урона.",
 		Saccades = "Микросаккады глаз",
-		SaccadesDesc = "Естественные микро-смещения взгляда в покое.",
+		SaccadesDesc = "Микросмещения взгляда при малой скорости движения.",
 		Heartbeat = "Пульсация при низком HP",
-		HeartbeatDesc = "Туннельное зрение, виньетка и стук сердца при здоровье ниже 25 HP.",
+		HeartbeatDesc = "Виньетка и стук сердца при здоровье 25 HP и ниже.",
 		WindRush = "Шум ветра на скорости",
-		WindRushDesc = "Нарастающий зацикленный шум ветра при падении и сверхбыстром движении.",
+		WindRushDesc = "Нарастающий шум ветра при падении и высокой скорости.",
 		TuningGroup = "Калибровка и смещения",
 		Smooth = "Сглаживание камеры",
-		SmoothDesc = "Больше = отзывчивее. Меньше = плавнее.",
+		SmoothDesc = "Выше = отзывчивее и меньше укачивает. Ниже = сильнее инерция.",
 		Transition = "Скорость перехода",
 		TransitionDesc = "Как быстро камера входит и выходит из иммерсивного режима.",
 		FovScale = "Масштаб FOV",
-		FovScaleDesc = "Множитель поля зрения (1.0 = стандарт).",
+		FovScaleDesc = "Множитель поля зрения (0.70 - 1.40, 1.0 = стандарт).",
 		ZNear = "Ближняя плоскость (ZNear)",
-		ZNearDesc = "Уменьшите, если клипает грудь; увеличьте, если мерцают дальние текстуры (Z-fighting).",
+		ZNearDesc = "Увеличьте, если просвечивает грудь; уменьшите, если обрезаются руки.",
 		OffsetX = "Смещение X (Вперёд/Назад)",
-		OffsetXDesc = "Двигает камеру вперёд или назад.",
+		OffsetXDesc = "Смещение вперёд/назад поверх базового сдвига +2u от глаз.",
 		OffsetY = "Смещение Y (Влево/Вправо)",
 		OffsetYDesc = "Двигает камеру влево или вправо.",
 		OffsetZ = "Смещение Z (Вверх/Вниз)",
 		OffsetZDesc = "Двигает камеру вверх или вниз.",
+		ADSOffsetX = "ADS Смещение X",
+		ADSOffsetY = "ADS Смещение Y",
+		ADSOffsetZ = "ADS Смещение Z",
 		Reset = "Сбросить клиентские настройки",
+		ResetConfirm = "Сбросить все клиентские настройки IC2 к значениям по умолчанию?",
+		Yes = "Да",
+		Cancel = "Отмена",
 	},
 }
 
@@ -162,50 +237,177 @@ local function getLocale()
 	return LOCALES.en
 end
 
-local function canEditServerSettings()
-	if game.SinglePlayer() then return true end
+local function refreshCamiAccess()
 	local ply = LocalPlayer()
+	if not IsValid(ply) then return end
+	if I.IsBasicAdmin(ply) then
+		camiHasAccess = true
+		return
+	end
+	if not CAMI or not isfunction(CAMI.PlayerHasAccess) then
+		camiHasAccess = false
+		return
+	end
 
-	return IsValid(ply) and (ply:IsSuperAdmin() or ply:IsListenServerHost())
+	local now = RealTime()
+	if now < nextCamiCheck then return end
+	nextCamiCheck = now + 2.0
+	CAMI.PlayerHasAccess(ply, "IC2_Config", function(hasAccess)
+		camiHasAccess = hasAccess == true
+	end)
+end
+
+local function canEditServerSettings()
+	local ply = LocalPlayer()
+	if isAdminForConfig(ply) then return true end
+	refreshCamiAccess()
+
+	return camiHasAccess
 end
 
 local function setSliderEnabled(slider, enabled)
 	slider:SetEnabled(enabled)
-	if IsValid(slider.Slider) then
-		slider.Slider:SetEnabled(enabled)
-	end
+	if IsValid(slider.Slider) then slider.Slider:SetEnabled(enabled) end
 	if IsValid(slider.TextArea) then
 		slider.TextArea:SetEnabled(enabled)
 		slider.TextArea:SetEditable(enabled)
 	end
-	if IsValid(slider.Scratch) then
-		slider.Scratch:SetEnabled(enabled)
+	if IsValid(slider.Scratch) then slider.Scratch:SetEnabled(enabled) end
+end
+
+local function setControlEnabled(entry, canEdit)
+	local ctrl = entry.control
+	if not IsValid(ctrl) then return end
+
+	if entry.kind == "bool" then
+		ctrl:SetEnabled(canEdit)
+		if IsValid(ctrl.Button) then ctrl.Button:SetEnabled(canEdit) end
+	elseif entry.kind == "float" then
+		setSliderEnabled(ctrl, canEdit)
+	elseif entry.kind == "int_combo" then
+		ctrl:SetEnabled(canEdit)
+		if not canEdit and ctrl:IsMenuOpen() then ctrl:CloseMenu() end
 	end
 end
 
-local function addSectionHeader(panel, text)
-	local spacer = vgui.Create("DPanel")
-	spacer:SetTall(8)
-	spacer:SetPaintBackground(false)
-	panel:AddItem(spacer)
+local function clearStateTimers(state, flushPending)
+	if not state or not state.timers then return end
 
-	local header = vgui.Create("DLabel")
-	header:SetText("— " .. text .. " —")
-	header:SetFont("DermaDefaultBold")
-	header:SetDark(true)
-	header:SizeToContents()
-	panel:AddItem(header)
+	local allowFlush = flushPending and not shuttingDown and canEditServerSettings()
+	for timerName, pending in pairs(state.timers) do
+		if timer.Exists(timerName) then
+			if allowFlush and pending then
+				I.SendServerConVar(pending.name, pending.value)
+			end
+			timer.Remove(timerName)
+		end
+	end
+	state.timers = {}
 end
 
-local function addServerCheckBox(panel, label, spec, state)
+local function invalidateScrollParent(panel)
+	if not IsValid(panel) then return end
+	panel:InvalidateLayout(true)
+	local p = panel:GetParent()
+	if IsValid(p) then p:InvalidateLayout(true) end
+end
+
+local function addSection(panel, title, expanded)
+	local cat = vgui.Create("DCollapsibleCategory", panel)
+	cat:SetLabel(title)
+	cat:SetExpanded(expanded ~= false)
+
+	local body = vgui.Create("DForm", cat)
+	body:SetName("")
+	body:DockPadding(0, 0, 0, 8)
+	if IsValid(body.Header) then
+		body.Header:SetTall(0)
+		body.Header:SetVisible(false)
+		body.Header:SetMouseInputEnabled(false)
+	end
+	body.Paint = function() end
+	cat:SetContents(body)
+
+	cat.OnToggle = function()
+		invalidateScrollParent(panel)
+	end
+
+	panel:AddItem(cat)
+
+	return body
+end
+
+local function addClientSlider(form, label, cvarName, minVal, maxVal, decimals, defaultVal)
+	local slider = form:NumSlider(label, cvarName, minVal, maxVal, decimals)
+	if IsValid(slider) and defaultVal ~= nil then
+		slider:SetDefaultValue(defaultVal)
+	end
+
+	return slider
+end
+
+local function addClientCombo(form, label, cvarName, choices, minVal, maxVal, state)
+	local wrap = vgui.Create("DPanel")
+	wrap:SetPaintBackground(false)
+
+	local lbl = vgui.Create("DLabel", wrap)
+	lbl:SetText(label)
+	lbl:SetDark(true)
+	lbl:SetWrap(true)
+	lbl:SetAutoStretchVertical(true)
+	lbl:Dock(TOP)
+
+	local combo = vgui.Create("DComboBox", wrap)
+	combo:Dock(TOP)
+	combo:DockMargin(0, 2, 0, 0)
+	combo:SetTall(22)
+	combo:SetSortItems(false)
+
+	local dataToIdx = {}
+	for idx = 1, #choices do
+		combo:AddChoice(choices[idx].label, choices[idx].value)
+		dataToIdx[choices[idx].value] = idx
+	end
+
+	local cvar = GetConVar(cvarName)
+	local cur = cvar and math.Clamp(cvar:GetInt(), minVal, maxVal) or minVal
+	combo:ChooseOptionID(dataToIdx[cur] or 1)
+
+	combo.OnSelect = function(_, _, _, data)
+		if state.suppressClient or not cvar then return end
+		cvar:SetInt(math.Clamp(tonumber(data) or minVal, minVal, maxVal))
+	end
+
+	wrap.PerformLayout = function(self)
+		local w = self:GetWide()
+		if w > 0 then lbl:SetWide(w) end
+		lbl:SizeToContentsY()
+		local wantH = math.max(42, lbl:GetTall() + 26)
+		if self:GetTall() ~= wantH then
+			self:SetTall(wantH)
+			self:InvalidateParent()
+		end
+	end
+
+	wrap:SetTall(48)
+	form:AddItem(wrap)
+
+	state.clientCombos[#state.clientCombos + 1] = {
+		control = combo,
+		cvar = cvar,
+		minVal = minVal,
+		maxVal = maxVal,
+		dataToIdx = dataToIdx,
+	}
+
+	return combo
+end
+
+local function addServerCheckBox(form, label, spec, state)
 	local cb = vgui.Create("DCheckBoxLabel")
 	cb:SetText(label)
 	cb:SetDark(true)
 	cb:SetChecked(spec.cvar:GetBool())
-	cb:SetEnabled(state.canEdit)
-	if IsValid(cb.Button) then
-		cb.Button:SetEnabled(state.canEdit)
-	end
 	cb:SizeToContents()
 
 	local entry = {
@@ -214,20 +416,19 @@ local function addServerCheckBox(panel, label, spec, state)
 		spec = spec,
 		ignoreSyncUntil = 0,
 	}
+	setControlEnabled(entry, state.canEdit)
 
 	cb.OnChange = function(_, val)
 		if state.suppressNet or not state.canEdit then return end
 		entry.ignoreSyncUntil = RealTime() + EDIT_SYNC_GRACE
-		I.SendServerConVar(spec.name, val and true or false)
+		I.SendServerConVar(spec.name, val)
 	end
 
-	panel:AddItem(cb)
+	form:AddItem(cb)
 	state.controls[#state.controls + 1] = entry
-
-	return cb
 end
 
-local function addServerNumSlider(panel, label, spec, decimals, state)
+local function addServerNumSlider(form, label, spec, decimals, state)
 	local minVal = spec.min or 10
 	local maxVal = spec.max or 500
 	local defaultVal = tonumber(spec.default) or minVal
@@ -244,12 +445,7 @@ local function addServerNumSlider(panel, label, spec, decimals, state)
 	slider:SetValue(initialVal)
 	state.suppressNet = false
 
-	setSliderEnabled(slider, state.canEdit)
-	slider:SizeToContents()
-
-	local timerName = "IC2_MenuDebounce_" .. spec.name
-	timer.Remove(timerName)
-
+	local timerName = "IC2_MenuDebounce_" .. state.id .. "_" .. spec.name
 	local entry = {
 		kind = "float",
 		control = slider,
@@ -258,53 +454,61 @@ local function addServerNumSlider(panel, label, spec, decimals, state)
 		timerName = timerName,
 		ignoreSyncUntil = 0,
 	}
+	setControlEnabled(entry, state.canEdit)
+	slider:SizeToContents()
 
 	slider.OnValueChanged = function(_, rawVal)
 		if state.suppressNet or not state.canEdit then return end
+		local isTyping = IsValid(slider.TextArea) and slider.TextArea == vgui.GetKeyboardFocus()
+		if isTyping then
+			local txt = slider.TextArea:GetText()
+			local parsed = tonumber(txt)
+			if txt == "" or not parsed or parsed < minVal or parsed > maxVal then
+				return
+			end
+		end
 		local rounded = math.Clamp(math.Round(rawVal, decimals), minVal, maxVal)
 		entry.ignoreSyncUntil = RealTime() + EDIT_SYNC_GRACE
-		timer.Create(timerName, SLIDER_DEBOUNCE_DELAY, 1, function()
+		state.timers[timerName] = {name = spec.name, value = rounded}
+		timer.Create(timerName, isTyping and 0.45 or SLIDER_DEBOUNCE_DELAY, 1, function()
+			state.timers[timerName] = nil
 			if not canEditServerSettings() then return end
 			entry.ignoreSyncUntil = RealTime() + EDIT_SYNC_GRACE
 			I.SendServerConVar(spec.name, rounded)
 		end)
 	end
 
-	panel:AddItem(slider)
+	form:AddItem(slider)
 	state.controls[#state.controls + 1] = entry
-
-	return slider
 end
 
-local function addServerComboBox(panel, label, spec, choices, state)
+local function addServerComboBox(form, label, spec, choices, state)
 	local wrap = vgui.Create("DPanel")
 	wrap:SetPaintBackground(false)
-	wrap:SetTall(42)
 
 	local lbl = vgui.Create("DLabel", wrap)
 	lbl:SetText(label)
 	lbl:SetDark(true)
+	lbl:SetWrap(true)
+	lbl:SetAutoStretchVertical(true)
 	lbl:Dock(TOP)
-	lbl:SetTall(18)
 
 	local combo = vgui.Create("DComboBox", wrap)
 	combo:Dock(TOP)
+	combo:DockMargin(0, 2, 0, 0)
 	combo:SetTall(22)
 	combo:SetSortItems(false)
 
 	local dataToIndex = {}
 	for idx = 1, #choices do
-		local item = choices[idx]
-		combo:AddChoice(item.label, item.value)
-		dataToIndex[item.value] = idx
+		combo:AddChoice(choices[idx].label, choices[idx].value)
+		dataToIndex[choices[idx].value] = idx
 	end
 
 	local initial = math.Clamp(spec.cvar:GetInt(), spec.min or 0, spec.max or 2)
 	state.suppressNet = true
 	combo:ChooseOptionID(dataToIndex[initial] or 1)
 	state.suppressNet = false
-
-	combo:SetEnabled(state.canEdit)
 
 	local entry = {
 		kind = "int_combo",
@@ -313,6 +517,7 @@ local function addServerComboBox(panel, label, spec, choices, state)
 		dataToIndex = dataToIndex,
 		ignoreSyncUntil = 0,
 	}
+	setControlEnabled(entry, state.canEdit)
 
 	combo.OnSelect = function(_, _, _, data)
 		if state.suppressNet or not state.canEdit then return end
@@ -321,106 +526,152 @@ local function addServerComboBox(panel, label, spec, choices, state)
 		I.SendServerConVar(spec.name, val)
 	end
 
-	panel:AddItem(wrap)
-	state.controls[#state.controls + 1] = entry
-
-	return combo
-end
-
-local function updateHintVisibility(panel, hintLabel, showHint)
-	if not IsValid(hintLabel) then return end
-	local parent = hintLabel:GetParent()
-	if IsValid(parent) and parent ~= panel then
-		parent:SetVisible(showHint)
+	wrap.PerformLayout = function(self)
+		local w = self:GetWide()
+		if w > 0 then lbl:SetWide(w) end
+		lbl:SizeToContentsY()
+		local wantH = math.max(42, lbl:GetTall() + 26)
+		if self:GetTall() ~= wantH then
+			self:SetTall(wantH)
+			self:InvalidateParent()
+		end
 	end
-	hintLabel:SetVisible(showHint)
-	panel:InvalidateLayout(true)
+
+	wrap:SetTall(48)
+	form:AddItem(wrap)
+	state.controls[#state.controls + 1] = entry
 end
 
-local function syncServerControls(panel, state)
+local function syncSingleControl(entry, state, now, permChanged)
+	local ctrl = entry.control
+	local spec = entry.spec
+	if not IsValid(ctrl) or not spec or not spec.cvar then return end
+
+	if permChanged then
+		setControlEnabled(entry, state.canEdit)
+	end
+	if now < entry.ignoreSyncUntil then return end
+
+	if entry.kind == "bool" then
+		local live = spec.cvar:GetBool()
+		if ctrl:GetChecked() ~= live then
+			state.suppressNet = true
+			ctrl:SetChecked(live)
+			state.suppressNet = false
+		end
+	elseif entry.kind == "float" and not ctrl:IsEditing() and not timer.Exists(entry.timerName) then
+		local minVal = spec.min or 10
+		local maxVal = spec.max or 500
+		local live = math.Clamp(math.Round(spec.cvar:GetFloat(), entry.decimals), minVal, maxVal)
+		if math.abs(math.Round(ctrl:GetValue(), entry.decimals) - live) > 0.001 then
+			state.suppressNet = true
+			ctrl:SetValue(live)
+			state.suppressNet = false
+		end
+	elseif entry.kind == "int_combo" and not ctrl:IsMenuOpen() then
+		local live = math.Clamp(spec.cvar:GetInt(), spec.min or 0, spec.max or 2)
+		local targetId = entry.dataToIndex[live] or 1
+		if ctrl:GetSelectedID() ~= targetId then
+			state.suppressNet = true
+			ctrl:ChooseOptionID(targetId)
+			state.suppressNet = false
+		end
+	end
+end
+
+local function syncServerControls(state)
 	local now = RealTime()
 	local canEdit = canEditServerSettings()
 	local permChanged = canEdit ~= state.canEdit
 	state.canEdit = canEdit
 
 	if permChanged then
-		updateHintVisibility(panel, state.hintLabel, not canEdit)
+		if IsValid(state.hintLabel) then
+			state.hintLabel:SetVisible(not canEdit)
+		end
+		if IsValid(state.resetServerBtn) then
+			state.resetServerBtn:SetEnabled(canEdit)
+		end
 	end
 
 	for i = 1, #state.controls do
-		local entry = state.controls[i]
-		local ctrl = entry.control
-		local spec = entry.spec
+		syncSingleControl(state.controls[i], state, now, permChanged)
+	end
 
-		if IsValid(ctrl) and spec and spec.cvar then
-			if permChanged then
-				if entry.kind == "bool" then
-					ctrl:SetEnabled(canEdit)
-					if IsValid(ctrl.Button) then
-						ctrl.Button:SetEnabled(canEdit)
-					end
-				elseif entry.kind == "float" then
-					setSliderEnabled(ctrl, canEdit)
-				elseif entry.kind == "int_combo" then
-					ctrl:SetEnabled(canEdit)
-					if not canEdit and ctrl:IsMenuOpen() then
-						ctrl:CloseMenu()
-					end
-				end
-			end
-
-			if now < entry.ignoreSyncUntil then
-				continue
-			end
-
-			if entry.kind == "bool" then
-				local live = spec.cvar:GetBool()
-				if ctrl:GetChecked() ~= live then
-					state.suppressNet = true
-					ctrl:SetChecked(live)
-					state.suppressNet = false
-				end
-			elseif entry.kind == "float" then
-				if not ctrl:IsEditing() and not timer.Exists(entry.timerName) then
-					local minVal = spec.min or 10
-					local maxVal = spec.max or 500
-					local live = math.Clamp(math.Round(spec.cvar:GetFloat(), entry.decimals), minVal, maxVal)
-					local shown = math.Round(ctrl:GetValue(), entry.decimals)
-					if math.abs(shown - live) > 0.001 then
-						state.suppressNet = true
-						ctrl:SetValue(live)
-						state.suppressNet = false
-					end
-				end
-			elseif entry.kind == "int_combo" then
-				if not ctrl:IsMenuOpen() then
-					local live = math.Clamp(spec.cvar:GetInt(), spec.min or 0, spec.max or 2)
-					local targetId = entry.dataToIndex[live] or 1
-					if ctrl:GetSelectedID() ~= targetId then
-						state.suppressNet = true
-						ctrl:ChooseOptionID(targetId)
-						state.suppressNet = false
-					end
-				end
+	for i = 1, #state.clientCombos do
+		local item = state.clientCombos[i]
+		if IsValid(item.control) and item.cvar and not item.control:IsMenuOpen() then
+			local live = math.Clamp(item.cvar:GetInt(), item.minVal, item.maxVal)
+			local targetId = item.dataToIdx[live] or 1
+			if item.control:GetSelectedID() ~= targetId then
+				state.suppressClient = true
+				item.control:ChooseOptionID(targetId)
+				state.suppressClient = false
 			end
 		end
 	end
 end
 
+local function updateBlacklistButton(btn, L)
+	if not IsValid(btn) then return end
+
+	local ply = LocalPlayer()
+	local wep = IsValid(ply) and ply:GetActiveWeapon()
+	if not IsValid(wep) then
+		btn:SetText(L.BlacklistNone)
+		btn:SetEnabled(false)
+		btn._ic2Class = nil
+		return
+	end
+
+	local class = wep:GetClass()
+	if not isstring(class) or class == "" then
+		btn:SetText(L.BlacklistNone)
+		btn:SetEnabled(false)
+		btn._ic2Class = nil
+		return
+	end
+	btn._ic2Class = class
+	btn:SetEnabled(true)
+	if I.IsWeaponUserBlacklisted(class) then
+		btn:SetText(L.BlacklistRemove .. class)
+	else
+		btn:SetText(L.BlacklistAdd .. class)
+	end
+end
+
 local function populateIC2Panel(panel)
-	panel:ClearControls()
+	if panel._IC2_State then
+		clearStateTimers(panel._IC2_State, true)
+	end
+
+	if panel.ClearControls then
+		panel:ClearControls()
+	else
+		panel:Clear()
+	end
 
 	local L = getLocale()
 	local sv = I.SV_CVARS
 	local b = I.BOUNDS
+	local d = I.CL_DEFAULTS
 
+	nextStateId = nextStateId + 1
 	local state = {
+		id = nextStateId,
 		canEdit = canEditServerSettings(),
 		suppressNet = false,
+		suppressClient = false,
 		nextSync = 0,
 		controls = {},
+		clientCombos = {},
+		timers = {},
 		hintLabel = nil,
+		resetServerBtn = nil,
+		blacklistBtn = nil,
+		locale = L,
 	}
+	panel._IC2_State = state
 
 	local title = vgui.Create("DLabel")
 	title:SetText(L.Header)
@@ -429,150 +680,235 @@ local function populateIC2Panel(panel)
 	title:SizeToContents()
 	panel:AddItem(title)
 
-	addSectionHeader(panel, L.ServerGroup)
+	local presetForm = addSection(panel, L.PresetGroup)
+	for _, info in ipairs({
+		{label = L.PresetComfort, key = "comfort"},
+		{label = L.PresetTactical, key = "tactical"},
+		{label = L.PresetBodycam, key = "bodycam"},
+	}) do
+		local btn = vgui.Create("DButton")
+		btn:SetText(info.label)
+		btn:SetTall(24)
+		btn.DoClick = function()
+			I.ApplyClientPreset(info.key)
+		end
+		presetForm:AddItem(btn)
+	end
 
-	addServerCheckBox(panel, L.Global, sv.enable, state)
-	panel:ControlHelp(L.GlobalDesc)
+	local viewForm = addSection(panel, L.ViewGroup)
+	viewForm:CheckBox(L.LocalEnable, "cl_immersive_cam_enable")
+	viewForm:ControlHelp(L.LocalEnableDesc)
 
-	addServerCheckBox(panel, L.ADS, sv.ads, state)
-	panel:ControlHelp(L.ADSDesc)
+	addClientCombo(viewForm, L.ADSMode, "cl_immersive_cam_ads_mode", {
+		{label = L.ADSModeDefault, value = 0},
+		{label = L.ADSModeKeep, value = 1},
+		{label = L.ADSModeOffset, value = 2},
+	}, b.ads_mode_min, b.ads_mode_max, state)
+	viewForm:ControlHelp(L.ADSModeDesc)
 
-	addServerCheckBox(panel, L.HandsOnly, sv.hands_only, state)
-	panel:ControlHelp(L.HandsOnlyDesc)
+	viewForm:CheckBox(L.Realism, "cl_immersive_cam_realism")
+	viewForm:ControlHelp(L.RealismDesc)
 
-	addServerNumSlider(panel, L.HandsMaxMass, sv.hands_max_mass, 0, state)
-	panel:ControlHelp(L.HandsMaxMassDesc)
+	viewForm:CheckBox(L.HideHead, "cl_immersive_cam_hide_head")
+	viewForm:ControlHelp(L.HideHeadDesc)
 
-	addServerComboBox(panel, L.HandsLoadout, sv.hands_loadout, {
+	viewForm:CheckBox(L.HideVM, "cl_immersive_cam_hide_viewmodel")
+	viewForm:ControlHelp(L.HideVMDesc)
+
+	viewForm:CheckBox(L.DrawDot, "cl_immersive_cam_draw_dot")
+	viewForm:ControlHelp(L.DrawDotDesc)
+
+	addClientSlider(viewForm, L.DotSize, "cl_immersive_cam_dot_size", b.dot_size_min, b.dot_size_max, 0,
+		tonumber(d.cl_immersive_cam_dot_size))
+	addClientCombo(viewForm, L.DotStyle, "cl_immersive_cam_dot_style", {
+		{label = L.DotWhite, value = 0},
+		{label = L.DotGreen, value = 1},
+		{label = L.DotAmber, value = 2},
+		{label = L.DotCyan, value = 3},
+		{label = L.DotRed, value = 4},
+	}, b.dot_style_min, b.dot_style_max, state)
+
+	local blForm = addSection(panel, L.BlacklistGroup)
+	local blBtn = vgui.Create("DButton")
+	blBtn:SetTall(26)
+	blBtn.DoClick = function(self)
+		if self._ic2Class then
+			I.ToggleWeaponBlacklist(self._ic2Class)
+			updateBlacklistButton(self, L)
+		end
+	end
+	blForm:AddItem(blBtn)
+	state.blacklistBtn = blBtn
+	updateBlacklistButton(blBtn, L)
+
+	local motionForm = addSection(panel, L.RealismGroup)
+	addClientSlider(motionForm, L.Intensity, "cl_immersive_cam_intensity", b.intensity_min, b.intensity_max, 2,
+		tonumber(d.cl_immersive_cam_intensity))
+	motionForm:ControlHelp(L.IntensityDesc)
+
+	motionForm:CheckBox(L.LandingDip, "cl_immersive_cam_landing_dip")
+	motionForm:ControlHelp(L.LandingDipDesc)
+
+	motionForm:CheckBox(L.RollLean, "cl_immersive_cam_roll_lean")
+	motionForm:ControlHelp(L.RollLeanDesc)
+
+	motionForm:CheckBox(L.Breathing, "cl_immersive_cam_breathing")
+	motionForm:ControlHelp(L.BreathingDesc)
+
+	motionForm:CheckBox(L.GForce, "cl_immersive_cam_gforce")
+	motionForm:ControlHelp(L.GForceDesc)
+
+	motionForm:CheckBox(L.FootstepBob, "cl_immersive_cam_footstep_bob")
+	motionForm:ControlHelp(L.FootstepBobDesc)
+
+	motionForm:CheckBox(L.SpeedFOV, "cl_immersive_cam_speed_fov")
+	motionForm:ControlHelp(L.SpeedFOVDesc)
+
+	motionForm:CheckBox(L.Flinch, "cl_immersive_cam_flinch")
+	motionForm:ControlHelp(L.FlinchDesc)
+
+	motionForm:CheckBox(L.Saccades, "cl_immersive_cam_saccades")
+	motionForm:ControlHelp(L.SaccadesDesc)
+
+	motionForm:CheckBox(L.Heartbeat, "cl_immersive_cam_heartbeat")
+	motionForm:ControlHelp(L.HeartbeatDesc)
+
+	motionForm:CheckBox(L.WindRush, "cl_immersive_cam_wind_rush")
+	motionForm:ControlHelp(L.WindRushDesc)
+
+	local tuneForm = addSection(panel, L.TuningGroup, false)
+	addClientSlider(tuneForm, L.Smooth, "cl_immersive_cam_smooth", b.smooth_min, b.smooth_max, 0,
+		tonumber(d.cl_immersive_cam_smooth))
+	tuneForm:ControlHelp(L.SmoothDesc)
+
+	addClientSlider(tuneForm, L.Transition, "cl_immersive_cam_transition", b.transition_min, b.transition_max, 1,
+		tonumber(d.cl_immersive_cam_transition))
+	tuneForm:ControlHelp(L.TransitionDesc)
+
+	addClientSlider(tuneForm, L.FovScale, "cl_immersive_cam_fov_scale", b.fov_scale_min, b.fov_scale_max, 2,
+		tonumber(d.cl_immersive_cam_fov_scale))
+	tuneForm:ControlHelp(L.FovScaleDesc)
+
+	addClientSlider(tuneForm, L.ZNear, "cl_immersive_cam_znear", b.znear_min, b.znear_max, 2,
+		tonumber(d.cl_immersive_cam_znear))
+	tuneForm:ControlHelp(L.ZNearDesc)
+
+	addClientSlider(tuneForm, L.OffsetX, "cl_immersive_cam_offset_x", b.offset_min, b.offset_max, 1,
+		tonumber(d.cl_immersive_cam_offset_x))
+	tuneForm:ControlHelp(L.OffsetXDesc)
+
+	addClientSlider(tuneForm, L.OffsetY, "cl_immersive_cam_offset_y", b.offset_min, b.offset_max, 1,
+		tonumber(d.cl_immersive_cam_offset_y))
+	tuneForm:ControlHelp(L.OffsetYDesc)
+
+	addClientSlider(tuneForm, L.OffsetZ, "cl_immersive_cam_offset_z", b.offset_min, b.offset_max, 1,
+		tonumber(d.cl_immersive_cam_offset_z))
+	tuneForm:ControlHelp(L.OffsetZDesc)
+
+	addClientSlider(tuneForm, L.ADSOffsetX, "cl_immersive_cam_ads_offset_x", b.ads_offset_min, b.ads_offset_max, 1,
+		tonumber(d.cl_immersive_cam_ads_offset_x))
+	addClientSlider(tuneForm, L.ADSOffsetY, "cl_immersive_cam_ads_offset_y", b.ads_offset_min, b.ads_offset_max, 1,
+		tonumber(d.cl_immersive_cam_ads_offset_y))
+	addClientSlider(tuneForm, L.ADSOffsetZ, "cl_immersive_cam_ads_offset_z", b.ads_offset_min, b.ads_offset_max, 1,
+		tonumber(d.cl_immersive_cam_ads_offset_z))
+
+	local serverForm = addSection(panel, L.ServerGroup, false)
+	addServerCheckBox(serverForm, L.Global, sv.enable, state)
+	serverForm:ControlHelp(L.GlobalDesc)
+
+	addServerCheckBox(serverForm, L.ADS, sv.ads, state)
+	serverForm:ControlHelp(L.ADSDesc)
+
+	addServerCheckBox(serverForm, L.HandsOnly, sv.hands_only, state)
+	serverForm:ControlHelp(L.HandsOnlyDesc)
+
+	addServerNumSlider(serverForm, L.HandsMaxMass, sv.hands_max_mass, 0, state)
+	serverForm:ControlHelp(L.HandsMaxMassDesc)
+
+	addServerComboBox(serverForm, L.HandsLoadout, sv.hands_loadout, {
 		{label = L.HandsLoadoutOff, value = 0},
 		{label = L.HandsLoadoutSandbox, value = 1},
 		{label = L.HandsLoadoutAll, value = 2},
 	}, state)
-	panel:ControlHelp(L.HandsLoadoutDesc)
+	serverForm:ControlHelp(L.HandsLoadoutDesc)
 
-	addServerCheckBox(panel, L.HandsAllowPush, sv.hands_allow_push, state)
-	panel:ControlHelp(L.HandsAllowPushDesc)
+	addServerCheckBox(serverForm, L.HandsAllowPush, sv.hands_allow_push, state)
+	serverForm:ControlHelp(L.HandsAllowPushDesc)
 
-	addServerCheckBox(panel, L.HandsDoorKick, sv.hands_door_kick, state)
-	panel:ControlHelp(L.HandsDoorKickDesc)
+	addServerCheckBox(serverForm, L.HandsAllowCombat, sv.hands_allow_combat, state)
+	serverForm:ControlHelp(L.HandsAllowCombatDesc)
 
-	state.hintLabel = panel:ControlHelp(L.ServerHint)
-	updateHintVisibility(panel, state.hintLabel, not state.canEdit)
+	addServerCheckBox(serverForm, L.HandsDoorKick, sv.hands_door_kick, state)
+	serverForm:ControlHelp(L.HandsDoorKickDesc)
 
-	addSectionHeader(panel, L.ViewGroup)
+	local resetSvBtn = vgui.Create("DButton")
+	resetSvBtn:SetText(L.ResetServer)
+	resetSvBtn:SetTall(24)
+	resetSvBtn:SetEnabled(state.canEdit)
+	resetSvBtn.DoClick = function()
+		if not canEditServerSettings() then return end
+		Derma_Query(L.ResetServerConfirm, L.Header, L.Yes, function()
+			if not canEditServerSettings() then return end
+			if IsValid(panel) and panel._IC2_State == state then
+				clearStateTimers(state, false)
+				local graceUntil = game.SinglePlayer() and 0 or (RealTime() + EDIT_SYNC_GRACE)
+				for i = 1, #state.controls do
+					state.controls[i].ignoreSyncUntil = graceUntil
+				end
+			end
+			for _, spec in pairs(sv) do
+				I.SendServerConVar(spec.name, spec.default)
+			end
+		end, L.Cancel)
+	end
+	serverForm:AddItem(resetSvBtn)
+	state.resetServerBtn = resetSvBtn
 
-	panel:CheckBox(L.Realism, "cl_immersive_cam_realism")
-	panel:ControlHelp(L.RealismDesc)
-
-	panel:CheckBox(L.HideHead, "cl_immersive_cam_hide_head")
-	panel:ControlHelp(L.HideHeadDesc)
-
-	panel:CheckBox(L.HideVM, "cl_immersive_cam_hide_viewmodel")
-	panel:ControlHelp(L.HideVMDesc)
-
-	panel:CheckBox(L.DrawDot, "cl_immersive_cam_draw_dot")
-	panel:ControlHelp(L.DrawDotDesc)
-
-	panel:NumSlider(L.DotSize, "cl_immersive_cam_dot_size", b.dot_size_min, b.dot_size_max, 0)
-	panel:ControlHelp(L.DotSizeDesc)
-
-	addSectionHeader(panel, L.RealismGroup)
-
-	panel:CheckBox(L.LandingDip, "cl_immersive_cam_landing_dip")
-	panel:ControlHelp(L.LandingDipDesc)
-
-	panel:CheckBox(L.RollLean, "cl_immersive_cam_roll_lean")
-	panel:ControlHelp(L.RollLeanDesc)
-
-	panel:CheckBox(L.Breathing, "cl_immersive_cam_breathing")
-	panel:ControlHelp(L.BreathingDesc)
-
-	panel:CheckBox(L.GForce, "cl_immersive_cam_gforce")
-	panel:ControlHelp(L.GForceDesc)
-
-	panel:CheckBox(L.FootstepBob, "cl_immersive_cam_footstep_bob")
-	panel:ControlHelp(L.FootstepBobDesc)
-
-	panel:CheckBox(L.SpeedFOV, "cl_immersive_cam_speed_fov")
-	panel:ControlHelp(L.SpeedFOVDesc)
-
-	panel:CheckBox(L.Flinch, "cl_immersive_cam_flinch")
-	panel:ControlHelp(L.FlinchDesc)
-
-	panel:CheckBox(L.Saccades, "cl_immersive_cam_saccades")
-	panel:ControlHelp(L.SaccadesDesc)
-
-	panel:CheckBox(L.Heartbeat, "cl_immersive_cam_heartbeat")
-	panel:ControlHelp(L.HeartbeatDesc)
-
-	panel:CheckBox(L.WindRush, "cl_immersive_cam_wind_rush")
-	panel:ControlHelp(L.WindRushDesc)
-
-	addSectionHeader(panel, L.TuningGroup)
-
-	panel:NumSlider(L.Smooth, "cl_immersive_cam_smooth", b.smooth_min, b.smooth_max, 0)
-	panel:ControlHelp(L.SmoothDesc)
-
-	panel:NumSlider(L.Transition, "cl_immersive_cam_transition", b.transition_min, b.transition_max, 1)
-	panel:ControlHelp(L.TransitionDesc)
-
-	panel:NumSlider(L.FovScale, "cl_immersive_cam_fov_scale", b.fov_scale_min, b.fov_scale_max, 2)
-	panel:ControlHelp(L.FovScaleDesc)
-
-	panel:NumSlider(L.ZNear, "cl_immersive_cam_znear", b.znear_min, b.znear_max, 2)
-	panel:ControlHelp(L.ZNearDesc)
-
-	panel:NumSlider(L.OffsetX, "cl_immersive_cam_offset_x", b.offset_min, b.offset_max, 1)
-	panel:ControlHelp(L.OffsetXDesc)
-
-	panel:NumSlider(L.OffsetY, "cl_immersive_cam_offset_y", b.offset_min, b.offset_max, 1)
-	panel:ControlHelp(L.OffsetYDesc)
-
-	panel:NumSlider(L.OffsetZ, "cl_immersive_cam_offset_z", b.offset_min, b.offset_max, 1)
-	panel:ControlHelp(L.OffsetZDesc)
-
-	local spacer = vgui.Create("DPanel")
-	spacer:SetTall(10)
-	spacer:SetPaintBackground(false)
-	panel:AddItem(spacer)
+	state.hintLabel = serverForm:ControlHelp(L.ServerHint)
+	if IsValid(state.hintLabel) then
+		state.hintLabel:SetVisible(not state.canEdit)
+	end
 
 	local resetBtn = vgui.Create("DButton")
 	resetBtn:SetText(L.Reset)
-	resetBtn:SetTall(30)
+	resetBtn:SetTall(28)
 	resetBtn.DoClick = function()
-		I.ResetClientConfigBatch()
-		timer.Simple(RESET_REBUILD_DELAY, function()
-			if IsValid(panel) then
-				populateIC2Panel(panel)
-			end
-		end)
+		Derma_Query(L.ResetConfirm, L.Header, L.Yes, function()
+			I.ResetClientConfigBatch()
+		end, L.Cancel)
 	end
 	panel:AddItem(resetBtn)
 
 	local verLabel = vgui.Create("DLabel")
-	verLabel:SetText("v" .. (IC2.Version or "3.1.0"))
+	verLabel:SetText("v" .. IC2.Version)
 	verLabel:SetFont("DermaDefault")
 	verLabel:SetTextColor(VERSION_COLOR)
 	verLabel:SetContentAlignment(6)
 	panel:AddItem(verLabel)
 
-	if panel._IC2_BaseThink == nil then
-		panel._IC2_BaseThink = panel.Think or false
-	end
+	if panel._IC2_HooksInstalled then return end
+	panel._IC2_HooksInstalled = true
 
+	local prevThink = panel.Think
 	panel.Think = function(self)
-		local baseThink = self._IC2_BaseThink
-		if baseThink then
-			baseThink(self)
-		end
-
+		if prevThink then prevThink(self) end
 		if not self:IsVisible() then return end
 
-		local now = RealTime()
-		if now < state.nextSync then return end
-		state.nextSync = now + SYNC_INTERVAL
+		local curState = self._IC2_State
+		if not curState then return end
 
-		syncServerControls(self, state)
+		local now = RealTime()
+		if now < curState.nextSync then return end
+		curState.nextSync = now + SYNC_INTERVAL
+
+		syncServerControls(curState)
+		updateBlacklistButton(curState.blacklistBtn, getLocale())
+	end
+
+	local prevRemove = panel.OnRemove
+	panel.OnRemove = function(self)
+		clearStateTimers(self._IC2_State, true)
+		if prevRemove then prevRemove(self) end
 	end
 end
 
@@ -581,5 +917,48 @@ hook.Add("AddToolMenuCategories", "IC2_MenuCategory", function()
 end)
 
 hook.Add("PopulateToolMenu", "IC2_Menu", function()
-	spawnmenu.AddToolMenuOption("Options", "Immersive_Cam", "IC2_Settings", getLocale().Name, nil, nil, populateIC2Panel)
+	spawnmenu.AddToolMenuOption(
+		"Options",
+		"Immersive_Cam",
+		"IC2_Settings",
+		getLocale().Name,
+		nil,
+		nil,
+		populateIC2Panel
+	)
 end)
+
+concommand.Add("ic2_menu", function()
+	if IsValid(activeMenuFrame) then
+		activeMenuFrame:MakePopup()
+		activeMenuFrame:MoveToFront()
+		return
+	end
+
+	local L = getLocale()
+	local frame = vgui.Create("DFrame")
+	frame:SetTitle(L.Header .. " - " .. L.Name)
+	frame:SetSize(math.min(460, ScrW() * 0.9), math.min(680, ScrH() * 0.9))
+	frame:Center()
+	frame:MakePopup()
+	frame.OnRemove = function()
+		if activeMenuFrame == frame then
+			activeMenuFrame = nil
+		end
+	end
+	activeMenuFrame = frame
+
+	local scroll = vgui.Create("DScrollPanel", frame)
+	scroll:Dock(FILL)
+
+	-- Use base DForm (ControlPanel only exists in Sandbox)
+	local form = vgui.Create("DForm", scroll)
+	form:Dock(TOP)
+	form:SetName("")
+	if IsValid(form.Header) then
+		form.Header:SetTall(0)
+		form.Header:SetVisible(false)
+		form.Header:SetMouseInputEnabled(false)
+	end
+	populateIC2Panel(form)
+end, nil, "Open Immersive Camera 2 settings window")
