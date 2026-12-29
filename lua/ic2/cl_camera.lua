@@ -918,7 +918,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	SCRATCH.targetAng.r = baseEyeAng.r + S.smoothHeadR
 end
 
-local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov, ox, oy, oz, dynZ)
+local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ)
 	SCRATCH.yawAng.p = 0
 	SCRATCH.yawAng.y = baseEyeAng.y
 	SCRATCH.yawAng.r = 0
@@ -948,7 +948,7 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov, ox, oy, 
 	local upT = smoothStep((-p - C.UP_START_PITCH) / C.UP_SPAN_PITCH)
 	local crouchBonus = ply:Crouching() and (downT * C.DOWN_CROUCH_FWD) or 0
 	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or C.NO_HEAD_HIDE_EXTRA_FWD
-	local fovTan = math_tan(math_Clamp(baseFov, 50, 130) * C.DEG2RAD_HALF)
+	local fovTan = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF)
 	local fovPad = math_max(0, fovTan - 0.85) * C.DOWN_FOV_PAD_SCALE * downT
 
 	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale)
@@ -1324,8 +1324,9 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local oz = Lerp(adsLerp, CFG.offset_z, CFG.ads_offset_z)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
-	applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov, ox, oy, oz, dynZ)
 	local blend = smoothStep(S.camWeight)
+	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
+	applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov * effFovScale, ox, oy, oz, dynZ)
 	local hitPos, wallDist = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 
 	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
@@ -1358,7 +1359,6 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 		VIEW_DATA.angles:Set(baseEyeAng)
 	end
 
-	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
 	local rawFov = (baseFov + (S.currentSpeedFOV + heartPulseFOV) * blend) * effFovScale
 	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 15, 130) or baseFov
 	local targetZNear = Lerp(blend, 3.0, CFG.znear)
