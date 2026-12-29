@@ -214,7 +214,7 @@ local function drawAimDot(ply, s, cfg)
 end
 
 hook.Add("HUDPaint", "IC2_HUDPaint", function()
-	if not I.IsActiveThisFrame() then return end
+	if not I.IsActiveThisFrame or not I.IsActiveThisFrame() then return end
 
 	local ply = LocalPlayer()
 	if not IsValid(ply) or not ply:Alive() then return end
