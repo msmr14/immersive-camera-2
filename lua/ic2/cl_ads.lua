@@ -200,11 +200,11 @@ local function getWeaponAimState(ply, wep)
 		end
 	end
 
-	-- ARC9 (continuous GetSightAmount 0..1)
+	-- ARC9 (continuous GetSightAmount 0..1; return 0 on entry frame so contADS stays continuous)
 	if wep.ARC9 then
 		local amt = isfunction(wep.GetSightAmount) and clampProgress(wep:GetSightAmount()) or nil
 		local inSights = isfunction(wep.GetInSights) and wep:GetInSights() == true
-		if inSights and (amt == nil or amt <= AIM_EPSILON) then return true, nil end
+		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt or 0
 	end
 
@@ -213,7 +213,7 @@ local function getWeaponAimState(ply, wep)
 		local amt = isfunction(wep.GetSightAmount) and clampProgress(wep:GetSightAmount()) or nil
 		local rawLevel = isfunction(wep.GetScopeLevel) and wep:GetScopeLevel() or nil
 		local inSights = isnumber(rawLevel) and rawLevel > 0
-		if inSights and (amt == nil or amt <= AIM_EPSILON) then return true, nil end
+		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt or 0
 	end
 
@@ -223,7 +223,7 @@ local function getWeaponAimState(ply, wep)
 		local amt = rawDelta ~= nil and (1 - rawDelta) or nil
 		local sightsState = (ArcCW and ArcCW.STATE_SIGHTS) or 2
 		local inSights = isfunction(wep.GetState) and wep:GetState() == sightsState
-		if inSights and (amt == nil or amt <= AIM_EPSILON) then return true, nil end
+		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
 	end
 
@@ -234,7 +234,7 @@ local function getWeaponAimState(ply, wep)
 			or wep.IronSightsProgress
 		local amt = clampProgress(rawProg)
 		local inSights = isfunction(wep.GetIronSights) and wep:GetIronSights() == true
-		if inSights and (amt == nil or amt <= AIM_EPSILON) then return true, nil end
+		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
 	end
 
@@ -252,7 +252,7 @@ local function getWeaponAimState(ply, wep)
 	if isMWBaseWeapon(wep) then
 		local amt = isfunction(wep.GetAimDelta) and clampProgress(wep:GetAimDelta()) or nil
 		local inSights = isfunction(wep.GetIsAiming) and wep:GetIsAiming() == true
-		if inSights and (amt == nil or amt <= AIM_EPSILON) then return true, nil end
+		if inSights and amt == nil then return true, nil end
 		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
 	end
 

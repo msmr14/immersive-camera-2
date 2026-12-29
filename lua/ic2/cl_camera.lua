@@ -31,13 +31,10 @@ local math_cos = math.cos
 local math_tan = math.tan
 local math_abs = math.abs
 local math_max = math.max
-local math_min = math.min
 local math_sqrt = math.sqrt
 local math_random = math.random
 local math_pi = math.pi
 local math_AngleDifference = math.AngleDifference
-local WorldToLocal = WorldToLocal
-local LocalToWorld = LocalToWorld
 local ScrW = ScrW
 local ScrH = ScrH
 
@@ -45,6 +42,7 @@ local bit_band = bit.band
 local string_find = string.find
 local string_lower = string.lower
 local util_TraceHull = util.TraceHull
+local util_TraceLine = util.TraceLine
 local render_GetRenderTarget = render.GetRenderTarget
 
 local C = {
@@ -117,15 +115,12 @@ local C = {
 	MAX_PROC_ROLL = 6.0,
 
 	ADS_VM_HANDOFF_THRESHOLD = 0.002,
-	ADS_VM_MATCH_END = 0.90,
-	NECK_TUCK_DIST = 2.0,
-	CONT_ADS_RATE_MIN = 6,
+	NECK_TUCK_LERP = 0.35,
+	NECK_TUCK_FALLBACK_Z = 4.0,
+	CONT_ADS_RATE_MIN = 12,
 	WALL_ZNEAR_PAD = 0.35,
-	WM_MAX_LOCAL_DIST_SQR = 2500,
-	WM_MAX_FORWARD_DIST = 65,
-	WM_MIN_SCALE = 0.5,
-	WM_MAX_SCALE = 2.0,
-	DEFAULT_VM_FOV = 62,
+	MIN_WALL_ZNEAR = 0.25,
+	MAX_ZNEAR = 3.5,
 
 	LANDING_MIN_VEL_Z = -160,
 	LANDING_MAX_VEL_Z = 850,
@@ -139,7 +134,7 @@ local C = {
 
 -- Non-zero scale preserves an invertible bone matrix (avoids NaN shadow/render artifacts)
 local VEC_HIDE = Vector(0.001, 0.001, 0.001)
-local HULL_SIZE = 4.0
+local HULL_SIZE = 4.5
 local HULL_MINS = Vector(-HULL_SIZE, -HULL_SIZE, -HULL_SIZE)
 local HULL_MAXS = Vector(HULL_SIZE, HULL_SIZE, HULL_SIZE)
 
@@ -217,7 +212,6 @@ local S = {
 	hideVM = false,
 	inWeaponCalcView = false,
 	inADSHandoff = false,
-	lastAimProgress = 0,
 	hasEyeOff = false,
 	hasLastEyeYaw = false,
 	lastViewOffZ = nil,
@@ -227,18 +221,6 @@ local S = {
 	smoothHeadY = 0,
 	smoothHeadR = 0,
 	headRollBase = 0,
-
-	wmValid = false,
-	wmRefWep = nil,
-	wmRefModel = "",
-	wmRefWorldFov = 90,
-	wmScale = 1,
-	wmLocalPos = Vector(0, 0, 0),
-	wmLocalCenter = Vector(0, 0, 0),
-	wmLocalAng = Angle(0, 0, 0),
-	vmMatchLocalPos = Vector(0, 0, 0),
-	vmBlendPos = Vector(0, 0, 0),
-	vmBlendAng = Angle(0, 0, 0),
 
 	lastModel = "",
 	lastBoneCount = 0,
@@ -253,10 +235,8 @@ local S = {
 	isHeadHiddenThisPass = false,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
-	hiddenNeckBone = nil,
 	hiddenHeadModel = "",
 	savedHeadScale = Vector(1, 1, 1),
-	savedNeckScale = Vector(1, 1, 1),
 	boneCallbackEnt = nil,
 	boneCallbackID = nil,
 
@@ -330,12 +310,9 @@ local SCRATCH = {
 	yawAng = Angle(0, 0, 0),
 	wepOrigin = Vector(0, 0, 0),
 	wepAngles = Angle(0, 0, 0),
-	vmOldPos = Vector(0, 0, 0),
-	vmOldAng = Angle(0, 0, 0),
-	vmEyePos = Vector(0, 0, 0),
-	vmEyeAng = Angle(0, 0, 0),
-	vmResPos = Vector(0, 0, 0),
-	vmResAng = Angle(0, 0, 0),
+	guardMins = Vector(0, 0, 0),
+	guardMaxs = Vector(0, 0, 0),
+	rayEnd = Vector(0, 0, 0),
 }
 
 local function isFiniteVector(v)
@@ -357,6 +334,26 @@ local TRACE_CAM = {
 	filter = CAM_FILTER,
 	mask = MASK_SOLID,
 	output = CAM_TRACE_OUT,
+}
+
+local GUARD_TRACE_OUT = {}
+local TRACE_GUARD = {
+	start = Vector(0, 0, 0),
+	endpos = Vector(0, 0, 0),
+	mins = SCRATCH.guardMins,
+	maxs = SCRATCH.guardMaxs,
+	filter = CAM_FILTER,
+	mask = MASK_SOLID,
+	output = GUARD_TRACE_OUT,
+}
+
+local RAY_TRACE_OUT = {}
+local TRACE_RAY = {
+	start = Vector(0, 0, 0),
+	endpos = SCRATCH.rayEnd,
+	filter = CAM_FILTER,
+	mask = MASK_SOLID,
+	output = RAY_TRACE_OUT,
 }
 
 local VIEW_DATA = {
@@ -457,14 +454,10 @@ local function restoreHeadPass(invalidateCache)
 
 	local ply = S.hiddenHeadPly
 	local hBone = S.hiddenHeadBone
-	local nBone = S.hiddenNeckBone
 	if IsValid(ply) and ply:GetModel() == S.hiddenHeadModel then
 		local boneCount = ply:GetBoneCount()
 		if hBone and hBone >= 0 and hBone < boneCount then
 			ply:ManipulateBoneScale(hBone, S.savedHeadScale)
-		end
-		if nBone and nBone >= 0 and nBone < boneCount then
-			ply:ManipulateBoneScale(nBone, S.savedNeckScale)
 		end
 		if invalidateCache then
 			ply:InvalidateBoneCache()
@@ -473,7 +466,6 @@ local function restoreHeadPass(invalidateCache)
 
 	S.hiddenHeadPly = nil
 	S.hiddenHeadBone = nil
-	S.hiddenNeckBone = nil
 	S.hiddenHeadModel = ""
 end
 
@@ -489,25 +481,22 @@ local function collapseHeadSubtree(ply)
 	local headMat = ply:GetBoneMatrix(headBone)
 	if not headMat then return end
 
-	-- Tuck the collapsed head/neck anchor slightly down inside the collar to eliminate the neck cone
-	local headPos = headMat:GetTranslation()
-	if S.spineBone and S.spineBone >= 0 and S.spineBone < boneCount then
-		local spineMat = ply:GetBoneMatrix(S.spineBone)
-		if spineMat then
-			local spinePos = spineMat:GetTranslation()
-			local dx = spinePos.x - headPos.x
-			local dy = spinePos.y - headPos.y
-			local dz = spinePos.z - headPos.z
-			local len = math_sqrt(dx * dx + dy * dy + dz * dz)
-			if len > 1 then
-				local step = math_min(C.NECK_TUCK_DIST, len * 0.5) / len
-				headPos.x = headPos.x + dx * step
-				headPos.y = headPos.y + dy * step
-				headPos.z = headPos.z + dz * step
-			end
-		end
+	-- Leave Neck1 unscaled so shirt collars stay intact; tuck collapsed Head1 down inside the chest
+	local tuckPos = headMat:GetTranslation()
+	local neckMat = S.neckBone and S.neckBone >= 0 and S.neckBone < boneCount and ply:GetBoneMatrix(S.neckBone)
+	local spineMat = S.spineBone and S.spineBone >= 0 and S.spineBone < boneCount and ply:GetBoneMatrix(S.spineBone)
+	if neckMat and spineMat then
+		local nPos = neckMat:GetTranslation()
+		local sPos = spineMat:GetTranslation()
+		tuckPos.x = nPos.x + (sPos.x - nPos.x) * C.NECK_TUCK_LERP
+		tuckPos.y = nPos.y + (sPos.y - nPos.y) * C.NECK_TUCK_LERP
+		tuckPos.z = nPos.z + (sPos.z - nPos.z) * C.NECK_TUCK_LERP
+	elseif neckMat then
+		tuckPos = neckMat:GetTranslation()
+	elseif spineMat then
+		tuckPos = spineMat:GetTranslation()
 	else
-		headPos.z = headPos.z - C.NECK_TUCK_DIST
+		tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
 	end
 
 	for i = 1, count do
@@ -516,20 +505,10 @@ local function collapseHeadSubtree(ply)
 			local mat = i == 1 and headMat or ply:GetBoneMatrix(bone)
 			if mat then
 				mat:SetScale(VEC_HIDE)
-				mat:SetTranslation(headPos)
+				mat:SetTranslation(tuckPos)
 				-- Guard against bones marked unwriteable outside SetupBones
 				pcall(ply.SetBoneMatrix, ply, bone, mat)
 			end
-		end
-	end
-
-	local nBone = S.hiddenNeckBone or S.neckBone
-	if nBone and nBone >= 0 and nBone < boneCount then
-		local neckMat = ply:GetBoneMatrix(nBone)
-		if neckMat then
-			neckMat:SetScale(VEC_HIDE)
-			neckMat:SetTranslation(headPos)
-			pcall(ply.SetBoneMatrix, ply, nBone, neckMat)
 		end
 	end
 end
@@ -556,12 +535,6 @@ local function ensureBoneCallback(ply)
 	end)
 end
 
-local function resetWeaponPoseCache()
-	S.wmValid = false
-	S.wmRefWep = nil
-	S.wmRefModel = ""
-end
-
 local function resetDynamicState(angles, health)
 	if angles then
 		S.lastEyeYaw = angles.y
@@ -573,7 +546,6 @@ local function resetDynamicState(angles, health)
 	S.drawBody = false
 	S.hideVM = false
 	S.inADSHandoff = false
-	S.lastAimProgress = 0
 	S.hasEyeOff = false
 	S.lastViewOffZ = nil
 	S.lastCrouching = false
@@ -582,8 +554,6 @@ local function resetDynamicState(angles, health)
 	S.smoothHeadY = 0
 	S.smoothHeadR = 0
 	S.headRollBase = 0
-
-	resetWeaponPoseCache()
 
 	S.currentTurnRoll = 0
 	S.currentStrafeRoll = 0
@@ -1123,11 +1093,82 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	end
 
 	if CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos) then
-		local hitPos = CAM_TRACE_OUT.HitPos
-		return hitPos, hitPos:Distance(baseEyePos)
+		return CAM_TRACE_OUT.HitPos
 	end
 
-	return SCRATCH.camPos, nil
+	return SCRATCH.camPos
+end
+
+local function clearCameraFilter()
+	CAM_FILTER[1] = nil
+	CAM_FILTER[2] = nil
+	CAM_FILTER[3] = nil
+end
+
+local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNear)
+	local sh = ScrH()
+	local aspect = sh > 0 and (ScrW() / sh) or 1.7778
+	local tanH = math_tan(fov * C.DEG2RAD_HALF)
+	local tanV = tanH / math_max(aspect, 0.5)
+	local diagFactor = math_sqrt(1 + tanH * tanH + tanV * tanV)
+	local reach = targetZNear + C.WALL_ZNEAR_PAD
+	local guardR = reach * diagFactor
+
+	local heldEnt = nil
+	if IsValid(activeWep) and isfunction(activeWep.GetCarrying) then
+		local ok, res = pcall(activeWep.GetCarrying, activeWep)
+		if ok and IsValid(res) then heldEnt = res end
+	end
+	packCameraFilter(ply, activeWep, heldEnt)
+
+	-- Fast broadphase: 0 corner rays in open space
+	SCRATCH.guardMins.x = -guardR
+	SCRATCH.guardMins.y = -guardR
+	SCRATCH.guardMins.z = -guardR
+	SCRATCH.guardMaxs.x = guardR
+	SCRATCH.guardMaxs.y = guardR
+	SCRATCH.guardMaxs.z = guardR
+	TRACE_GUARD.start:Set(origin)
+	TRACE_GUARD.endpos:Set(origin)
+	util_TraceHull(TRACE_GUARD)
+
+	if not GUARD_TRACE_OUT.StartSolid then
+		clearCameraFilter()
+		return targetZNear
+	end
+
+	-- Narrowphase: trace center + 4 exact frustum near-plane corners along forward depth
+	local fwd = angles:Forward()
+	local rgt = angles:Right()
+	local up = angles:Up()
+	local safeZNear = targetZNear
+	TRACE_RAY.start:Set(origin)
+
+	local ox, oy, oz = origin.x, origin.y, origin.z
+	local fx, fy, fz = fwd.x, fwd.y, fwd.z
+	local rx, ry, rz = rgt.x * tanH, rgt.y * tanH, rgt.z * tanH
+	local ux, uy, uz = up.x * tanV, up.y * tanV, up.z * tanV
+
+	for i = 1, 5 do
+		local sx = i == 2 and 1 or (i == 3 and -1 or (i == 4 and 1 or (i == 5 and -1 or 0)))
+		local sy = (i == 2 or i == 3) and 1 or ((i == 4 or i == 5) and -1 or 0)
+		SCRATCH.rayEnd.x = ox + (fx + rx * sx + ux * sy) * reach
+		SCRATCH.rayEnd.y = oy + (fy + ry * sx + uy * sy) * reach
+		SCRATCH.rayEnd.z = oz + (fz + rz * sx + uz * sy) * reach
+		util_TraceLine(TRACE_RAY)
+		if RAY_TRACE_OUT.StartSolid then
+			safeZNear = C.MIN_WALL_ZNEAR
+			break
+		elseif RAY_TRACE_OUT.Hit then
+			local allowed = RAY_TRACE_OUT.Fraction * reach - C.WALL_ZNEAR_PAD
+			if allowed < safeZNear then
+				safeZNear = allowed
+			end
+		end
+	end
+
+	clearCameraFilter()
+	return math_Clamp(safeZNear, C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
 end
 
 local function stepProceduralEffects(ply, vel, plyPos, baseEyeAng, now, dt, rawDt, doDerivatives, noclip, underwater)
@@ -1309,14 +1350,12 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 		if contADS then
 			local target = math_Clamp(1 - aimProgress, 0, 1)
-			local rate = math_max(CFG.transition * 2.5, C.CONT_ADS_RATE_MIN)
+			local rate = math_max(CFG.transition * 3.0, C.CONT_ADS_RATE_MIN)
 			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
-			S.lastAimProgress = aimProgress
 		else
 			local target = canImmerse and 1 or 0
 			local rate = isAiming and math_max(CFG.transition * 2.5, 10) or CFG.transition
 			S.camWeight = math_Approach(S.camWeight, target, dt * rate)
-			S.lastAimProgress = aimProgress ~= nil and aimProgress or (1 - S.camWeight)
 		end
 	end
 
@@ -1335,15 +1374,20 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	end
 
 	local activeWep = ply:GetActiveWeapon()
-	if S.wmRefWep ~= activeWep then
-		resetWeaponPoseCache()
-	end
-
 	local vmanipActive = isVManipActive()
 	local adsWantsVM = CFG.ads_mode == 0 and SV_CVARS.ads.cvar:GetBool()
 	local inADSHandoff = adsWantsVM
 		and (isAiming or (aimProgress ~= nil and aimProgress > C.ADS_VM_HANDOFF_THRESHOLD))
 	S.inADSHandoff = inADSHandoff
+
+	-- Decay stale ARC9 scope magnification when returning to hipfire (ARC9 skips CalcView while drawviewer = true)
+	if IsValid(activeWep)
+		and activeWep.ARC9
+		and not inADSHandoff
+		and isFiniteNumber(activeWep.SmoothedMagnification)
+		and activeWep.SmoothedMagnification ~= 1 then
+		activeWep.SmoothedMagnification = math_Approach(activeWep.SmoothedMagnification, 1, dt * 15)
+	end
 
 	local baseOrigin, baseAngles, baseFov = applyWeaponCalcView(ply, activeWep, origin, angles, fov)
 	local baseEyePos = ply:EyePos()
@@ -1423,11 +1467,11 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local oz = Lerp(adsLerp, CFG.offset_z, CFG.ads_offset_z)
 	local dynZ = -S.landingDip + breathZ - bobZ
 
-	-- Avoid double-easing continuous weapon sight progress (already eased by ARC9/TFA/TacRP)
-	local blend = contADS and S.camWeight or smoothStep(S.camWeight)
+	-- ARC9 SightAmount is linear, so smoothStep gives a matching S-curve with zero start/end jerk
+	local blend = smoothStep(S.camWeight)
 	local effFovScale = Lerp(blend, 1.0, CFG.fov_scale)
 	applyBodyExclusion(ply, baseEyePos, baseEyeAng, baseFov * effFovScale, ox, oy, oz, dynZ)
-	local hitPos, wallDist = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
+	local hitPos = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 
 	lerpVectorInPlace(VIEW_DATA.origin, blend, baseOrigin, hitPos)
 	if not isFiniteVector(VIEW_DATA.origin) then
@@ -1435,11 +1479,8 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	elseif not noclip and blend > 0 and blend < 1 then
 		-- Prevent weapon CalcView shake/recoil in baseOrigin from poking through oblique walls mid-blend
 		SCRATCH.camPos:Set(VIEW_DATA.origin)
-		local finalHit, finalDist = clampCameraToWorld(ply, activeWep, baseEyePos, false, 1)
+		local finalHit = clampCameraToWorld(ply, activeWep, baseEyePos, false, 1)
 		VIEW_DATA.origin:Set(finalHit)
-		if finalDist ~= nil and (wallDist == nil or finalDist < wallDist) then
-			wallDist = finalDist
-		end
 	end
 
 	-- Keep camera always active (never auto-disable near walls/corners); head hiding stays on
@@ -1469,18 +1510,11 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 	local rawFov = (baseFov + (S.currentSpeedFOV + heartPulseFOV) * blend) * effFovScale
 	VIEW_DATA.fov = isFiniteNumber(rawFov) and math_Clamp(rawFov, 15, 130) or baseFov
-	local targetZNear = Lerp(blend, 3.0, CFG.znear)
-	if wallDist ~= nil then
-		-- Cap znear using the true frustum corner diagonal so oblique walls can never be clipped through
-		local sh = ScrH()
-		local aspect = sh > 0 and (ScrW() / sh) or 1.7778
-		local tanH = math_tan(VIEW_DATA.fov * C.DEG2RAD_HALF)
-		local tanV = tanH / math_max(aspect, 0.5)
-		local diagFactor = math_sqrt(1 + tanH * tanH + tanV * tanV)
-		local maxSafeZNear = (HULL_SIZE - C.WALL_ZNEAR_PAD) / diagFactor
-		targetZNear = math_min(targetZNear, math_max(0.5, maxSafeZNear))
+	local targetZNear = math_Clamp(Lerp(blend, 3.0, CFG.znear), C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
+	if not noclip then
+		targetZNear = clampZNearToWorld(ply, activeWep, VIEW_DATA.origin, VIEW_DATA.angles, VIEW_DATA.fov, targetZNear)
 	end
-	VIEW_DATA.znear = math_Clamp(targetZNear, 0.5, 3.5)
+	VIEW_DATA.znear = targetZNear
 	VIEW_DATA.drawviewer = S.drawBody
 
 	return VIEW_DATA
@@ -1504,15 +1538,6 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	S.hiddenHeadBone = S.headBone
 	S.hiddenHeadModel = S.lastModel
 
-	local nBone = S.neckBone
-	if nBone and nBone >= 0 and nBone < S.lastBoneCount then
-		S.savedNeckScale:Set(ply:GetManipulateBoneScale(nBone))
-		S.hiddenNeckBone = nBone
-		ply:ManipulateBoneScale(nBone, VEC_HIDE)
-	else
-		S.hiddenNeckBone = nil
-	end
-
 	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
 
 	-- Respect ARC9 TPIK: if ARC9 already ran DoTPIK on this frame, never invalidate its solved arm bones
@@ -1531,133 +1556,10 @@ hook.Add("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK", function(_, ply)
 	end
 end)
 
-local function captureMirroredWorldModelPose(ply)
-	if not SV_CVARS.ads.cvar:GetBool() or CFG.ads_mode ~= 0 then
-		resetWeaponPoseCache()
-		return
-	end
-
-	local wep = ply:GetActiveWeapon()
-	if not IsValid(wep) or not wep.ARC9 or not isfunction(wep.GetWM) then
-		resetWeaponPoseCache()
-		return
-	end
-
-	local wm = wep:GetWM()
-	local vm = ply:GetViewModel()
-	if not IsValid(wm) or not IsValid(vm) then return end
-
-	local wmModel = wm:GetModel()
-	if not wmModel or wmModel == "" or wmModel ~= vm:GetModel() then
-		resetWeaponPoseCache()
-		return
-	end
-
-	local wmPos = wm:GetPos()
-	if wmPos:IsZero() then return end
-
-	local wmAng = wm:GetAngles()
-	local lPos, lAng = WorldToLocal(wmPos, wmAng, VIEW_DATA.origin, VIEW_DATA.angles)
-	if lPos:LengthSqr() > C.WM_MAX_LOCAL_DIST_SQR then return end
-
-	local cPos = WorldToLocal(wm:WorldSpaceCenter(), wmAng, VIEW_DATA.origin, VIEW_DATA.angles)
-	if cPos.x <= 1 or cPos.x > C.WM_MAX_FORWARD_DIST then return end
-
-	S.wmLocalPos:Set(lPos)
-	S.wmLocalCenter:Set(cPos)
-	S.wmLocalAng:Set(lAng)
-	S.wmRefWorldFov = VIEW_DATA.fov
-	local vmScale = math_Clamp(vm:GetModelScale() or 1, C.WM_MIN_SCALE, C.WM_MAX_SCALE)
-	S.wmScale = math_Clamp(wm:GetModelScale() or 1, C.WM_MIN_SCALE, C.WM_MAX_SCALE) / vmScale
-	S.wmRefWep = wep
-	S.wmRefModel = wmModel
-	S.wmValid = true
-end
-
-hook.Add("PostPlayerDraw", "IC2_HideHeadPost", function(ply, flags)
+hook.Add("PostPlayerDraw", "IC2_HideHeadPost", function(ply)
 	if S.isHeadHiddenThisPass and ply == S.hiddenHeadPly then
 		restoreHeadPass(true)
 	end
-
-	if ply == LocalPlayer()
-		and isActiveThisFrame()
-		and S.drawBody
-		and CFG.hide_viewmodel
-		and not S.inADSHandoff
-		and render_GetRenderTarget() == nil
-		and bit_band(flags or 0, C.STUDIO_SHADOW_FLAG) == 0
-		and bit_band(flags or 0, C.STUDIO_SSAO_FLAG) == 0 then
-		captureMirroredWorldModelPose(ply)
-	end
-end)
-
-hook.Add("CalcViewModelView", "IC2_SmoothADSVMHandoff", function(wep, vm, oldEyePos, oldEyeAng, eyePos, eyeAng)
-	if not IsValid(wep) or not IsValid(vm) then return end
-	if not isActiveThisFrame() or not CFG.hide_viewmodel or S.hideVM or not S.inADSHandoff then return end
-	if isVManipActive() then return end
-	if not S.wmValid or S.wmRefWep ~= wep or S.wmRefModel ~= vm:GetModel() then return end
-
-	local progress = math_Clamp(S.lastAimProgress, 0, 1)
-	if progress >= C.ADS_VM_MATCH_END then return end
-
-	local matchWeight = 1 - smoothStep(progress / C.ADS_VM_MATCH_END)
-	if matchWeight <= 0.001 then return end
-
-	SCRATCH.vmResPos:Set(eyePos)
-	SCRATCH.vmResAng:Set(eyeAng)
-	local vmOrigin, vmAngles = SCRATCH.vmResPos, SCRATCH.vmResAng
-	if isfunction(wep.GetViewModelPosition) then
-		SCRATCH.vmEyePos:Set(eyePos)
-		SCRATCH.vmEyeAng:Set(eyeAng)
-		local ok, p, a = pcall(wep.GetViewModelPosition, wep, SCRATCH.vmEyePos, SCRATCH.vmEyeAng)
-		if ok then
-			if isFiniteVector(p) then SCRATCH.vmResPos:Set(p) end
-			if isFiniteAngle(a) then SCRATCH.vmResAng:Set(a) end
-		end
-	end
-
-	if isfunction(wep.CalcViewModelView) then
-		SCRATCH.vmOldPos:Set(oldEyePos)
-		SCRATCH.vmOldAng:Set(oldEyeAng)
-		SCRATCH.vmEyePos:Set(eyePos)
-		SCRATCH.vmEyeAng:Set(eyeAng)
-		local ok, p, a = pcall(
-			wep.CalcViewModelView, wep, vm,
-			SCRATCH.vmOldPos, SCRATCH.vmOldAng,
-			SCRATCH.vmEyePos, SCRATCH.vmEyeAng
-		)
-		if ok then
-			if isFiniteVector(p) then SCRATCH.vmResPos:Set(p) end
-			if isFiniteAngle(a) then SCRATCH.vmResAng:Set(a) end
-		end
-	end
-
-	-- Read cached SmoothedViewModelFOV instead of GetViewModelFOV() to avoid advancing smoothing twice
-	local rawVmFov = wep.SmoothedViewModelFOV or wep.ViewModelFOV
-	local vmFov = isFiniteNumber(rawVmFov) and math_Clamp(rawVmFov, 20, 120) or C.DEFAULT_VM_FOV
-	local worldFov = math_Clamp(S.wmRefWorldFov or 90, 20, 130)
-	local tanW = math_tan(worldFov * C.DEG2RAD_HALF)
-	local tanVM = math_tan(vmFov * C.DEG2RAD_HALF)
-	if tanVM <= 0.001 then return vmOrigin, vmAngles end
-
-	local invScale = 1 / math_max(S.wmScale, 0.25)
-	local fovRatio = math_Clamp(tanW / tanVM, 0.5, 2.5)
-	local lPos = S.wmLocalPos
-	local cPos = S.wmLocalCenter
-
-	S.vmMatchLocalPos.x = (cPos.x * fovRatio - (cPos.x - lPos.x)) * invScale
-	S.vmMatchLocalPos.y = lPos.y * invScale
-	S.vmMatchLocalPos.z = lPos.z * invScale
-
-	local wmMatchPos, wmMatchAng = LocalToWorld(S.vmMatchLocalPos, S.wmLocalAng, eyePos, eyeAng)
-	if wmMatchPos:DistToSqr(vmOrigin) > C.WM_MAX_LOCAL_DIST_SQR then
-		return vmOrigin, vmAngles
-	end
-
-	lerpVectorInPlace(S.vmBlendPos, matchWeight, vmOrigin, wmMatchPos)
-	lerpAngleInPlace(S.vmBlendAng, matchWeight, vmAngles, wmMatchAng)
-
-	return S.vmBlendPos, S.vmBlendAng
 end)
 
 hook.Add("PostDrawOpaqueRenderables", "IC2_HideHeadSafety3D", function()
