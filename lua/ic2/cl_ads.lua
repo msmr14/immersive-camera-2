@@ -223,7 +223,7 @@ local function getWeaponAimState(ply, wep)
 			or (isfunction(wep.GetIsNearWall) and wep:GetIsNearWall() == true)
 		local inSights = not blocked and isfunction(wep.GetInSights) and wep:GetInSights() == true
 		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt or 0
+		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
 	end
 
 	-- TacRP (ArcticTacRP: GetSightAmount 0..1, GetScopeLevel > 0)
@@ -312,8 +312,7 @@ local function getImmerseState(ply)
 		or ply:GetObserverMode() ~= OBS_MODE_NONE
 		or ply:IsPlayingTaunt()
 		or ply:GetNoDraw()
-		or (g_VR ~= nil and g_VR.active == true)
-		or (ARC9 ~= nil and (ARC9.RTScopeRender or ARC9.PresetCam or ARC9.OverDraw)) then
+		or (g_VR ~= nil and g_VR.active == true) then
 		return false, false, nil, true
 	end
 
