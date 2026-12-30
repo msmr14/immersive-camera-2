@@ -34,6 +34,7 @@ local CL_DEFAULTS = {
 	cl_immersive_cam_dot_style = "0",
 	cl_immersive_cam_muzzle_aim = "0",
 	cl_immersive_cam_crosshair_3d = "0",
+	cl_immersive_cam_pitch_limit = "1",
 	cl_immersive_cam_znear = "2.0",
 	cl_immersive_cam_hide_head = "1",
 	cl_immersive_cam_hide_viewmodel = "1",
@@ -176,6 +177,10 @@ local CL_CVARS = {
 	crosshair_3d = CreateClientConVar(
 		"cl_immersive_cam_crosshair_3d", CL_DEFAULTS.cl_immersive_cam_crosshair_3d, true, false,
 		"Draw surface-aligned 3D2D crosshair at the muzzle impact point"
+	),
+	pitch_limit = CreateClientConVar(
+		"cl_immersive_cam_pitch_limit", CL_DEFAULTS.cl_immersive_cam_pitch_limit, true, false,
+		"Clamp vertical look angle to +-75 degrees (prevents staring straight into hollow collar/back)"
 	),
 	znear = CreateClientConVar(
 		"cl_immersive_cam_znear", CL_DEFAULTS.cl_immersive_cam_znear, true, false,
@@ -366,6 +371,7 @@ local function refreshClientConfig(force, writeBack)
 	CFG.dot_style = readClampedInt(CL_CVARS.dot_style, BOUNDS.dot_style_min, BOUNDS.dot_style_max, 0, writeBack)
 	CFG.muzzle_aim = CL_CVARS.muzzle_aim:GetBool()
 	CFG.crosshair_3d = CL_CVARS.crosshair_3d:GetBool()
+	CFG.pitch_limit = CL_CVARS.pitch_limit:GetBool()
 	CFG.znear = readClampedFloat(CL_CVARS.znear, BOUNDS.znear_min, BOUNDS.znear_max, 2.0, writeBack)
 	CFG.hide_head = CL_CVARS.hide_head:GetBool()
 	CFG.hide_viewmodel = CL_CVARS.hide_viewmodel:GetBool()

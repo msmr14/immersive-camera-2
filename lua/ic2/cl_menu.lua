@@ -86,6 +86,8 @@ local LOCALES = {
 		MuzzleAimDesc = "Aim dot and fire bullets from the real weapon barrel (when server mode = 1).",
 		Crosshair3D = "3D2D Surface Crosshair",
 		Crosshair3DDesc = "Draw a surface-aligned crosshair on the wall/target hit by the muzzle ray.",
+		PitchLimit = "Limit Look Pitch (+-75 deg)",
+		PitchLimitDesc = "Dobrograd-style limit that prevents staring vertically into the collar or your back.",
 		RealismGroup = "Motion & Dynamics",
 		Intensity = "Master Motion Intensity",
 		IntensityDesc = "Scales all procedural camera motion effects (0 = off, 1 = normal).",
@@ -203,6 +205,8 @@ local LOCALES = {
 		MuzzleAimDesc = "Точка и пули идут из реального дула (когда серверный режим = 1).",
 		Crosshair3D = "3D2D прицел на поверхности",
 		Crosshair3DDesc = "Рисует прицел, прижатый к поверхности в точке попадания луча из ствола.",
+		PitchLimit = "Ограничение наклона (+-75 град)",
+		PitchLimitDesc = "Как в Dobrograd: не дает смотреть строго вертикально в дыру воротника или на спину.",
 		RealismGroup = "Движение и динамика",
 		Intensity = "Общая интенсивность эффектов",
 		IntensityDesc = "Масштаб всех процедурных эффектов камеры (0 = выкл, 1 = норма).",
@@ -776,6 +780,9 @@ local function populateIC2Panel(panel)
 
 	viewForm:CheckBox(L.Crosshair3D, "cl_immersive_cam_crosshair_3d")
 	viewForm:ControlHelp(L.Crosshair3DDesc)
+
+	viewForm:CheckBox(L.PitchLimit, "cl_immersive_cam_pitch_limit")
+	viewForm:ControlHelp(L.PitchLimitDesc)
 
 	local blForm = addSection(panel, L.BlacklistGroup)
 	local blBtn = vgui.Create("DButton")

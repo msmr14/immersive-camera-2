@@ -195,7 +195,7 @@ local SV_CVAR_DEFS = {
 		type = "int",
 		min = I.BOUNDS.muzzle_aim_min,
 		max = I.BOUNDS.muzzle_aim_max,
-		default = "0",
+		default = "1",
 		notify = true,
 		help = "Muzzle-based bullet/crosshair aim (0 = Off, 1 = Client choice, 2 = Force on)",
 	},

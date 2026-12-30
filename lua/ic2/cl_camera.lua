@@ -47,9 +47,6 @@ local util_TraceHull = util.TraceHull
 local util_TraceLine = util.TraceLine
 local render_GetRenderTarget = render.GetRenderTarget
 local render_MaterialOverrideByIndex = render.MaterialOverrideByIndex
-local render_EnableClipping = render.EnableClipping
-local render_PushCustomClipPlane = render.PushCustomClipPlane
-local render_PopCustomClipPlane = render.PopCustomClipPlane
 
 local C = {
 	STUDIO_SHADOW_FLAG = STUDIO_SHADOWDEPTHTEXTURE or 1073741824,
@@ -83,37 +80,32 @@ local C = {
 	MAX_SHAKE_DIST_SQR = 144,
 	MAX_SHAKE_ANG = 15,
 
-	EYE_OFFSET_MAX_XY = 18,
-	EYE_OFFSET_MAX_Z = 20,
-	EYE_OFFSET_MIN_Z = -2.5,
+	EYE_OFFSET_MAX_XY = 22,
+	EYE_OFFSET_MAX_Z = 22,
+	EYE_OFFSET_MIN_Z = -24,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
 	MAX_BONE_RETRIES = 4,
 
 	BONE_SANITY_DIST_SQR = 1600,
-	BASE_MIN_FWD = 2.5,
-	TORSO_FWD_PAD_UPRIGHT = 1.5,
-	TORSO_FWD_MAX = 11,
-	DOWN_START_PITCH = 20,
-	DOWN_SPAN_PITCH = 65,
-	DOWN_EXTRA_FWD = 6.5,
-	DOWN_CROUCH_FWD = 1.5,
-	DOWN_FOV_PAD_SCALE = 1.2,
-	DOWN_FOV_PAD_MAX = 1.0,
-	UP_START_PITCH = 20,
-	UP_SPAN_PITCH = 65,
-	UP_EXTRA_FWD = 4.0,
+	BASE_MIN_FWD = 0.0,
+	TORSO_FWD_PAD_UPRIGHT = 0.5,
+	TORSO_FWD_MAX = 8,
+	DOWN_START_PITCH = 25,
+	DOWN_SPAN_PITCH = 50,
+	DOWN_EXTRA_FWD = 2.0,
+	DOWN_CROUCH_FWD = 0.5,
+	DOWN_FOV_PAD_SCALE = 0.0,
+	DOWN_FOV_PAD_MAX = 0.0,
+	UP_START_PITCH = 25,
+	UP_SPAN_PITCH = 50,
+	UP_EXTRA_FWD = 1.0,
 	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
-	NECK_Z_PAD = 1.5,
+	NECK_Z_PAD = 0.5,
 	EYE_Z_FLOOR = -1.5,
-	Z_FLOOR_CLAMP_MIN = -2.0,
-	Z_FLOOR_CLAMP_MAX = 20.0,
-	BODY_CLIP_UPRIGHT = 3.2,
-	BODY_CLIP_DOWN = 5.6,
-	BODY_CLIP_UP = 4.2,
-	BODY_CLIP_START_PITCH = 22,
-	BODY_CLIP_SPAN_PITCH = 55,
-	BODY_CLIP_HAND_MARGIN = 1.5,
+	Z_FLOOR_CLAMP_MIN = -24.0,
+	Z_FLOOR_CLAMP_MAX = 22.0,
+	PITCH_LIMIT_DEG = 75,
 	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
@@ -388,8 +380,6 @@ local S = {
 
 	isHeadHiddenThisPass = false,
 	headBoneMutated = false,
-	clipActive = false,
-	savedClipState = false,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
 	hiddenNeckBone = nil,
@@ -608,11 +598,6 @@ local function updateLoopSound(audio, ply, soundPath, now, targetVol, pitch)
 end
 
 local function clearHeadMatOverrides()
-	if S.clipActive then
-		S.clipActive = false
-		render_PopCustomClipPlane()
-		render_EnableClipping(S.savedClipState)
-	end
 	if not S.matOverrideActive then return end
 	S.matOverrideActive = false
 	local list = S.headHideMats
@@ -1463,14 +1448,10 @@ local function applyBodyExclusion(ply, activeWep, baseEyePos, baseEyeAng, effFov
 	local upT = smoothStep((-p - C.UP_START_PITCH) / C.UP_SPAN_PITCH)
 	local crouchBonus = S.crouchFrac * downT * C.DOWN_CROUCH_FWD
 	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or C.NO_HEAD_HIDE_EXTRA_FWD
-	-- Match Source Hor+ vertical half-angle (capped so fov_scale=1.40 never pushes camera out >20u)
-	local tanV = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
-	local fovPad = math_Clamp((tanV - 0.70) * C.DOWN_FOV_PAD_SCALE, 0, C.DOWN_FOV_PAD_MAX) * downT
-
-	-- Always keep camera strictly forward of torso/neck so single-atlas hoods/gasmasks never clip the lens
+	-- Stay coupled to the real character eyes in X, Y, AND Z (like Dobrograd's eye anchor).
+	-- Only clamp against absurd bone outliers so bowing/leaning animations never lift the camera above the head.
 	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, S.smoothTorsoFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale)
-	local extraFwd = (downT * C.DOWN_EXTRA_FWD + upT * C.UP_EXTRA_FWD + crouchBonus + noHeadHideBonus + fovPad)
-		* mdlScale
+	local extraFwd = (downT * C.DOWN_EXTRA_FWD + upT * C.UP_EXTRA_FWD + crouchBonus + noHeadHideBonus) * mdlScale
 	local minFwd = uprightBase + extraFwd
 	local refZ = baseEyePos.z + S.smoothRefZRel
 
@@ -1577,7 +1558,13 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 
 	clearCameraFilter()
 	if CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos) then
-		return CAM_TRACE_OUT.HitPos
+		-- When pressed nose-to-wall, stay near eye height instead of diving into tall shoulder armor
+		local wallPos = CAM_TRACE_OUT.HitPos
+		if wallPos.z < baseEyePos.z - 2.0 and (1 - (CAM_TRACE_OUT.Fraction or 1)) > 0.05 then
+			local liftT = smoothStep((1 - CAM_TRACE_OUT.Fraction) * 1.6)
+			wallPos.z = Lerp(liftT, wallPos.z, baseEyePos.z - 2.0)
+		end
+		return wallPos
 	end
 
 	return SCRATCH.camPos
@@ -2029,7 +2016,8 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	VIEW_DATA.angles.y = VIEW_DATA.angles.y + (bobYaw + flinchY + S.saccadeYaw) * optW
 	VIEW_DATA.angles.r = VIEW_DATA.angles.r + (procRoll + flinchR) * optW
 	VIEW_DATA.angles:Normalize()
-	VIEW_DATA.angles.p = math_Clamp(VIEW_DATA.angles.p, -89, 89)
+	local maxPitch = (CFG.pitch_limit and S.drawBody) and C.PITCH_LIMIT_DEG or 89
+	VIEW_DATA.angles.p = math_Clamp(VIEW_DATA.angles.p, -maxPitch, maxPitch)
 	if not isFiniteAngle(VIEW_DATA.angles) then
 		VIEW_DATA.angles:Set(baseEyeAng)
 	end
@@ -2052,51 +2040,6 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 	return VIEW_DATA
 end)
-
--- Camera-facing per-player extended near clip plane:
--- clips near-lens collar/chest/gorget/hood triangles at every angle (incl. -89/89, jump_ar2, walls)
--- without turning the player invisible, slicing arms horizontally, or reducing world Z-precision.
-local function applyBodyClipPlane(ply)
-	if S.camSyncFrame ~= FrameNumber() then return end
-
-	local camPos = VIEW_DATA.origin
-	local camAng = VIEW_DATA.angles
-	local camFwd = camAng:Forward()
-	local mdlScale = S.mdlScale
-	local p = camAng.p
-	local downT = smoothStep((p - C.BODY_CLIP_START_PITCH) / C.BODY_CLIP_SPAN_PITCH)
-	local upT = smoothStep((-p - C.BODY_CLIP_START_PITCH) / C.BODY_CLIP_SPAN_PITCH)
-	local maxSafe = (C.BODY_CLIP_UPRIGHT
-		+ downT * (C.BODY_CLIP_DOWN - C.BODY_CLIP_UPRIGHT)
-		+ upT * (C.BODY_CLIP_UP - C.BODY_CLIP_UPRIGHT)) * mdlScale
-
-	local rPos = getValidBonePos(ply, S.rHandBone, S.lastBoneCount)
-	if rPos then
-		local proj = (rPos.x - camPos.x) * camFwd.x
-			+ (rPos.y - camPos.y) * camFwd.y
-			+ (rPos.z - camPos.z) * camFwd.z
-		if proj > 1.0 then
-			local allow = proj - C.BODY_CLIP_HAND_MARGIN * mdlScale
-			if allow < maxSafe then maxSafe = allow end
-		end
-	end
-
-	local lPos = getValidBonePos(ply, S.lHandBone, S.lastBoneCount)
-	if lPos then
-		local proj = (lPos.x - camPos.x) * camFwd.x
-			+ (lPos.y - camPos.y) * camFwd.y
-			+ (lPos.z - camPos.z) * camFwd.z
-		if proj > 1.0 then
-			local allow = proj - C.BODY_CLIP_HAND_MARGIN * mdlScale
-			if allow < maxSafe then maxSafe = allow end
-		end
-	end
-
-	if maxSafe <= 0.1 then return end
-	S.savedClipState = render_EnableClipping(true)
-	render_PushCustomClipPlane(camFwd, camPos:Dot(camFwd) + maxSafe)
-	S.clipActive = true
-end
 
 hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	if ply ~= LocalPlayer() or S.isHeadHiddenThisPass then return end
@@ -2124,9 +2067,6 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 			render_MaterialOverrideByIndex(matList[i], MAT_HEAD_INVIS)
 		end
 	end
-
-	-- Camera-facing per-player near clip plane removes collar/chest/gorget triangles near the lens
-	applyBodyClipPlane(ply)
 
 	-- Always attach BuildBonePositions so head geometry attached to material [0] also collapses cleanly
 	ensureBoneCallback(ply)
@@ -2208,6 +2148,15 @@ end)
 hook.Add("PreDrawPlayerHands", "IC2_HidePlayerHands", function(_, _, ply, wep)
 	if ply == LocalPlayer() and shouldHideViewModel(ply, wep) then
 		return true
+	end
+end)
+
+hook.Add("CreateMove", "IC2_PitchLimit", function(cmd)
+	if not CFG.pitch_limit or not isActiveThisFrame() or not S.drawBody then return end
+	local ang = cmd:GetViewAngles()
+	if ang.p > C.PITCH_LIMIT_DEG or ang.p < -C.PITCH_LIMIT_DEG then
+		ang.p = math_Clamp(ang.p, -C.PITCH_LIMIT_DEG, C.PITCH_LIMIT_DEG)
+		cmd:SetViewAngles(ang)
 	end
 end)
 
