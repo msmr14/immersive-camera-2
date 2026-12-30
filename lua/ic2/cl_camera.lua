@@ -82,6 +82,7 @@ local C = {
 
 	EYE_OFFSET_MAX_XY = 18,
 	EYE_OFFSET_MAX_Z = 20,
+	EYE_OFFSET_MIN_Z = -10,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
 	MAX_BONE_RETRIES = 4,
@@ -89,7 +90,7 @@ local C = {
 	BONE_SANITY_DIST_SQR = 1600,
 	BASE_MIN_FWD = 2.5,
 	TORSO_FWD_PAD_UPRIGHT = 1.5,
-	TORSO_FWD_MAX = 16,
+	TORSO_FWD_MAX = 11,
 	DOWN_START_PITCH = 20,
 	DOWN_SPAN_PITCH = 65,
 	DOWN_EXTRA_FWD = 6.5,
@@ -102,7 +103,7 @@ local C = {
 	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
 	NECK_Z_PAD = 1.5,
 	EYE_Z_FLOOR = -1.5,
-	Z_FLOOR_CLAMP_MIN = -14.0,
+	Z_FLOOR_CLAMP_MIN = -8.5,
 	Z_FLOOR_CLAMP_MAX = 20.0,
 	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
@@ -1347,7 +1348,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	-- Always keep camera at real character eye attachment (IC2_LockVMToCamera locks VM at 0u error during ADS)
 	rawOffX = math_Clamp(rawOffX, -C.EYE_OFFSET_MAX_XY * mdlScale, C.EYE_OFFSET_MAX_XY * mdlScale)
 	rawOffY = math_Clamp(rawOffY, -C.EYE_OFFSET_MAX_XY * mdlScale, C.EYE_OFFSET_MAX_XY * mdlScale)
-	rawOffZ = math_Clamp(rawOffZ, -C.EYE_OFFSET_MAX_Z * mdlScale, C.EYE_OFFSET_MAX_Z * mdlScale)
+	rawOffZ = math_Clamp(rawOffZ, C.EYE_OFFSET_MIN_Z * mdlScale, C.EYE_OFFSET_MAX_Z * mdlScale)
 
 	-- High-pass filter un-faded head roll so sustained rifle cant decays without a look-down kick
 	S.headRollBase = Lerp(damp(C.ROLL_HIGHPASS_RATE, dt), S.headRollBase, rawHeadR)
