@@ -47,6 +47,11 @@ local util_TraceHull = util.TraceHull
 local util_TraceLine = util.TraceLine
 local render_GetRenderTarget = render.GetRenderTarget
 local render_MaterialOverrideByIndex = render.MaterialOverrideByIndex
+local render_EnableClipping = render.EnableClipping
+local render_PushCustomClipPlane = render.PushCustomClipPlane
+local render_PopCustomClipPlane = render.PopCustomClipPlane
+local render_SetBlend = render.SetBlend
+local render_GetBlend = render.GetBlend
 
 local C = {
 	STUDIO_SHADOW_FLAG = STUDIO_SHADOWDEPTHTEXTURE or 1073741824,
@@ -105,6 +110,11 @@ local C = {
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -8.5,
 	Z_FLOOR_CLAMP_MAX = 20.0,
+	COLLAR_CLIP_START_PITCH = 38,
+	COLLAR_CLIP_NECK_BLEND = 0.0,
+	TORSO_PROX_FADE_PITCH = 45,
+	TORSO_PROX_FADE_MIN = 4.0,
+	TORSO_PROX_FADE_MAX = 7.0,
 	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
@@ -157,6 +167,7 @@ end
 -- Non-zero scale >= 0.01 preserves invertible normal matrices (det = 1e-6) for AO/GI/SSR shaders
 local VEC_HIDE = Vector(0.01, 0.01, 0.01)
 local VEC_ONE = Vector(1, 1, 1)
+local CLIP_DOWN = Vector(0, 0, -1)
 local MAT_HEAD_INVIS = CreateMaterial("IC2_HeadInvis", "UnlitGeneric", {
 	["$alpha"] = 0,
 	["$translucent"] = 1,
@@ -373,6 +384,10 @@ local S = {
 
 	isHeadHiddenThisPass = false,
 	headBoneMutated = false,
+	clipActive = false,
+	savedClipState = false,
+	blendActive = false,
+	savedBlend = 1,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
 	hiddenNeckBone = nil,
@@ -591,6 +606,15 @@ local function updateLoopSound(audio, ply, soundPath, now, targetVol, pitch)
 end
 
 local function clearHeadMatOverrides()
+	if S.clipActive then
+		S.clipActive = false
+		render_PopCustomClipPlane()
+		render_EnableClipping(S.savedClipState)
+	end
+	if S.blendActive then
+		S.blendActive = false
+		render_SetBlend(S.savedBlend)
+	end
 	if not S.matOverrideActive then return end
 	S.matOverrideActive = false
 	local list = S.headHideMats
@@ -2056,6 +2080,40 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	return VIEW_DATA
 end)
 
+local function applyLookDownClipPlane(ply)
+	if VIEW_DATA.angles.p <= C.COLLAR_CLIP_START_PITCH then return end
+	local sPos = getValidBonePos(ply, S.spineBone, S.lastBoneCount)
+	if not sPos then return end
+
+	local planeZ = sPos.z
+	local nPos = getValidBonePos(ply, S.neckBone, S.lastBoneCount)
+	if nPos and nPos.z > sPos.z then
+		planeZ = sPos.z + (nPos.z - sPos.z) * C.COLLAR_CLIP_NECK_BLEND
+	end
+
+	-- Fade body out only if camera is literally pressed inside the chest against a wall
+	if VIEW_DATA.angles.p > C.TORSO_PROX_FADE_PITCH then
+		local dx = VIEW_DATA.origin.x - sPos.x
+		local dy = VIEW_DATA.origin.y - sPos.y
+		local d2D = math_sqrt(dx * dx + dy * dy)
+		if d2D < C.TORSO_PROX_FADE_MAX and VIEW_DATA.origin.z <= planeZ + 6 then
+			local alpha = smoothStep(
+				(d2D - C.TORSO_PROX_FADE_MIN) / (C.TORSO_PROX_FADE_MAX - C.TORSO_PROX_FADE_MIN)
+			)
+			if alpha < 0.08 then
+				alpha = 0
+			end
+			S.savedBlend = render_GetBlend()
+			S.blendActive = true
+			render_SetBlend(S.savedBlend * alpha)
+		end
+	end
+
+	S.savedClipState = render_EnableClipping(true)
+	render_PushCustomClipPlane(CLIP_DOWN, -planeZ)
+	S.clipActive = true
+end
+
 hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 	if ply ~= LocalPlayer() or S.isHeadHiddenThisPass then return end
 	if not isActiveThisFrame() or not S.drawBody or not CFG.hide_head then return end
@@ -2082,6 +2140,9 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 			render_MaterialOverrideByIndex(matList[i], MAT_HEAD_INVIS)
 		end
 	end
+
+	-- Looking down (or jumping / nose-to-wall): clip hollow collar/chest rim horizontally above arms
+	applyLookDownClipPlane(ply)
 
 	-- Always attach BuildBonePositions so head geometry attached to material [0] also collapses cleanly
 	ensureBoneCallback(ply)
