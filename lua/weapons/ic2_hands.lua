@@ -412,7 +412,8 @@ if SERVER then
 		local eMaxZ = entMaxs.z + COL_EXPAND_MARGIN
 
 		for _, ply in player.Iterator() do
-			if IsValid(ply) and ply:Alive() and not ply:InVehicle() then
+			if IsValid(ply) and ply:Alive() and not ply:InVehicle()
+				and ply:GetObserverMode() == OBS_MODE_NONE then
 				local plyPos = ply:GetPos()
 				local pMins, pMaxs
 				if ply:Crouching() then
@@ -625,11 +626,14 @@ function SWEP:IsEligibleForPickup(ent, physBone)
 		local rGroup = {}
 		local rCount, rComplete = collectConstrainedGroup(ent, rGroup)
 		if not rComplete then return false end
-		for i = 2, rCount do
-			if not isConstrainedMemberValid(ply, self, rGroup[i]) then
+		local rTotalMass = 0
+		for i = 1, rCount do
+			if i > 1 and not isConstrainedMemberValid(ply, self, rGroup[i]) then
 				return false
 			end
+			rTotalMass = rTotalMass + getTotalPhysicsMass(rGroup[i])
 		end
+		if rTotalMass > maxMass * RAGDOLL_MASS_MULT then return false end
 		return isEntityAllowedByProtection(ply, ent, true)
 	end
 
@@ -682,25 +686,16 @@ function SWEP:GrabObject(ent, boneIndex, impactPos, dist, preValidated)
 	end
 
 	local group = {}
-	local groupCount = 1
-	local totalMass
+	local groupCount, complete = collectConstrainedGroup(ent, group)
+	if not complete then return false end
 
-	if isRagdoll then
-		group[1] = ent
-		totalMass = getTotalPhysicsMass(ent)
-	else
-		local complete
-		groupCount, complete = collectConstrainedGroup(ent, group)
-		if not complete then return false end
-
-		totalMass = 0
-		for i = 1, groupCount do
-			local gEnt = group[i]
-			if i > 1 and not preValidated and not isConstrainedMemberValid(ply, self, gEnt) then
-				return false
-			end
-			totalMass = totalMass + getTotalPhysicsMass(gEnt)
+	local totalMass = 0
+	for i = 1, groupCount do
+		local gEnt = group[i]
+		if i > 1 and not preValidated and not isConstrainedMemberValid(ply, self, gEnt) then
+			return false
 		end
+		totalMass = totalMass + getTotalPhysicsMass(gEnt)
 	end
 
 	self.HeldEntity = ent
@@ -717,7 +712,7 @@ function SWEP:GrabObject(ent, boneIndex, impactPos, dist, preValidated)
 	self.LocalAnchor = impactPos and phys:WorldToLocal(impactPos) or Vector(0, 0, 0)
 
 	for i = 1, groupCount do
-		applyHeldColGroup(group[i], self, isRagdoll)
+		applyHeldColGroup(group[i], self, isRagdoll and i == 1)
 	end
 
 	activeCarry[self] = true
@@ -839,13 +834,9 @@ function SWEP:SetCarrying(ent, boneIndex, impactPos, dist)
 end
 
 function SWEP:RecheckHeldMass(ent, maxMass)
-	if self.HeldIsRagdoll then
-		self.HeldTotalMass = getTotalPhysicsMass(ent)
-		self:SyncCarriedMass(self.HeldTotalMass)
-		return self.HeldTotalMass <= maxMass * RAGDOLL_MASS_MULT
-	end
-
 	local ply = self:GetOwner()
+	local isRagdoll = self.HeldIsRagdoll
+	local effectiveMax = isRagdoll and (maxMass * RAGDOLL_MASS_MULT) or maxMass
 	local freshGroup = {}
 	local freshCount, complete = collectConstrainedGroup(ent, freshGroup)
 	if not complete then return false end
@@ -869,7 +860,7 @@ function SWEP:RecheckHeldMass(ent, maxMass)
 		end
 		total = total + getTotalPhysicsMass(gEnt)
 	end
-	if total > maxMass then return false end
+	if total > effectiveMax then return false end
 
 	for i = 1, freshCount do
 		local gEnt = freshGroup[i]
@@ -1018,9 +1009,17 @@ function SWEP:MaintainObjectPhysics()
 	phys:AddAngleVelocity(phys:GetAngleVelocity() * -angDamp)
 end
 
+local function isInAnyVehicle(ply)
+	local internal = IC2 and IC2._I
+	if internal and internal.IsPlayerInExternalVehicle then
+		return internal.IsPlayerInExternalVehicle(ply)
+	end
+	return ply:InVehicle() or (isfunction(ply.GetDrivingEntity) and IsValid(ply:GetDrivingEntity()))
+end
+
 function SWEP:ExecutePunch(isRightArm)
 	local ply = self:GetOwner()
-	if not IsValid(ply) or ply:InVehicle() then return end
+	if not IsValid(ply) or isInAnyVehicle(ply) then return end
 
 	ply:SetAnimation(PLAYER_ATTACK1)
 
@@ -1247,12 +1246,16 @@ end
 local function canShovePlayer(ply, ent, maxReach)
 	if not ply:KeyDown(IN_SPEED) then return false end
 	if not (CV_ALLOW_PUSH and CV_ALLOW_PUSH:GetBool()) then return false end
-	if not ent:Alive() or ent:InVehicle() or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if ply:GetObserverMode() ~= OBS_MODE_NONE or ply:IsFrozen() or isInAnyVehicle(ply) then return false end
+	if ply.isArrested and ply:isArrested() then return false end
+	if not ent:Alive() or isInAnyVehicle(ent) or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if ent:GetObserverMode() ~= OBS_MODE_NONE or ent:IsFlagSet(FL_NOTARGET) then return false end
 	if ent:IsFrozen() or ent:HasGodMode() then return false end
 	if not SERVER then return true end
 	if hook.Run("PlayerShouldTakeDamage", ent, ply) == false then return false end
 	if not IsValid(ent) or not IsValid(ply) then return false end
-	if not ent:Alive() or ent:InVehicle() or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if not ent:Alive() or isInAnyVehicle(ent) or ent:GetMoveType() ~= MOVETYPE_WALK then return false end
+	if ent:GetObserverMode() ~= OBS_MODE_NONE or ent:IsFlagSet(FL_NOTARGET) then return false end
 	if ent:IsFrozen() or ent:HasGodMode() then return false end
 	local reachLimit = maxReach + 24
 	if ent:WorldSpaceCenter():DistToSqr(ply:GetShootPos()) > reachLimit * reachLimit then
@@ -1291,7 +1294,7 @@ function SWEP:PrimaryAttack()
 	local hitPos = TRACE_RAY_OUT.HitPos
 	local hitPhysBone = TRACE_RAY_OUT.PhysicsBone
 
-	if IsValid(ent) and ent:IsPlayer() and not ply:InVehicle()
+	if IsValid(ent) and ent:IsPlayer() and not isInAnyVehicle(ply)
 		and canShovePlayer(ply, ent, self.ReachDistance) then
 		if SERVER and IsValid(ent) and IsValid(ply) then
 			applySafeShove(ply, ent, aimDir)
@@ -1303,7 +1306,7 @@ function SWEP:PrimaryAttack()
 	end
 
 	local grabbed = false
-	if SERVER and IsValid(ent) and not ply:InVehicle() and self:IsEligibleForPickup(ent, hitPhysBone) then
+	if SERVER and IsValid(ent) and not isInAnyVehicle(ply) and self:IsEligibleForPickup(ent, hitPhysBone) then
 		grabbed = self:GrabObject(ent, hitPhysBone, hitPos, eyePos:Distance(hitPos), true)
 	end
 
@@ -1327,7 +1330,7 @@ function SWEP:SecondaryAttack()
 	if not IsFirstTimePredicted() then return end
 
 	local ply = self:GetOwner()
-	if not IsValid(ply) or ply:InVehicle() then return end
+	if not IsValid(ply) or isInAnyVehicle(ply) then return end
 
 	local now = CurTime()
 	if IsValid(self:GetCarriedEntity()) then
@@ -1351,7 +1354,10 @@ function SWEP:SecondaryAttack()
 
 	local cls = ent:GetClass()
 	if ROTATING_DOOR_CLASSES[cls] or cls == "func_door" then
+		if not ply:Alive() or ply:IsFrozen() or ply:GetObserverMode() ~= OBS_MODE_NONE then return end
+		if ply.isArrested and ply:isArrested() then return end
 		if SERVER then
+			if hook.Run("IC2Hands_CanKnockDoor", ply, ent) == false then return end
 			local knockIdx = sharedRandInt("IC2Hands_KnockIdx", 1, #SOUND_DOOR_KNOCK)
 			ent:EmitSound(SOUND_DOOR_KNOCK[knockIdx], 80, sharedRandInt("IC2Hands_KnockPitch", 90, 110))
 			ply:DoCustomAnimEvent(PLAYERANIMEVENT_CUSTOM_GESTURE, ACT_HL2MP_GESTURE_RANGE_ATTACK_FIST)
@@ -1372,9 +1378,9 @@ function SWEP:Think()
 		end
 
 		local meleeTime = self:GetMeleeTimestamp()
-		if meleeTime > 0 and now > meleeTime then
+		if meleeTime > 0 and now > meleeTime and (SERVER or IsFirstTimePredicted()) then
 			self:SetMeleeTimestamp(0)
-			if ply:Alive() and not ply:InVehicle() then
+			if ply:Alive() and not isInAnyVehicle(ply) then
 				self:ProcessHit()
 			end
 		end
@@ -1489,8 +1495,7 @@ if SERVER then
 				local ply = wep:GetOwner()
 				local invalid = not IsValid(ply)
 					or not ply:Alive()
-					or ply:InVehicle()
-					or IsValid(ply:GetDrivingEntity())
+					or isInAnyVehicle(ply)
 					or ply:GetMoveType() == MOVETYPE_NOCLIP
 					or ply:IsFrozen()
 					or ply:GetObserverMode() ~= OBS_MODE_NONE

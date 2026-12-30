@@ -9,6 +9,7 @@ local checkAdminAccess = I.CheckAdminAccess
 util.AddNetworkString(NET.FLINCH)
 util.AddNetworkString(NET.SET_SV_CVAR)
 util.AddNetworkString(NET.SET_FLINCH_SUB)
+util.AddNetworkString(NET.SET_MUZZLE_AIM_SUB)
 util.AddNetworkString(NET.FLINCH_RESYNC)
 
 local IsValid = IsValid
@@ -17,6 +18,8 @@ local Angle = Angle
 local bit_band = bit.band
 local math_Clamp = math.Clamp
 local math_Round = math.Round
+local math_max = math.max
+local math_min = math.min
 
 local MAX_CVAR_NAME_LEN = 64
 local CFG_COOLDOWN = 0.05
@@ -39,18 +42,26 @@ local nextCfgNet = {}
 local nextAnyCfgNet = {}
 local cfgReqSeq = {}
 local nextFlinchSubNet = {}
+local nextMuzzleSubNet = {}
 local nextFlinchSend = {}
 local lastFlinchDmg = {}
 local flinchSubscribers = {}
+local muzzleAimSubscribers = {}
+
+function I.IsMuzzleAimSubscribed(ply)
+	return muzzleAimSubscribers[ply] == true
+end
 
 local function cleanupPlayer(ply)
 	nextCfgNet[ply] = nil
 	nextAnyCfgNet[ply] = nil
 	cfgReqSeq[ply] = nil
 	nextFlinchSubNet[ply] = nil
+	nextMuzzleSubNet[ply] = nil
 	nextFlinchSend[ply] = nil
 	lastFlinchDmg[ply] = nil
 	flinchSubscribers[ply] = nil
+	muzzleAimSubscribers[ply] = nil
 end
 
 hook.Add("PlayerDisconnected", "IC2_NetCleanup", cleanupPlayer)
@@ -64,13 +75,12 @@ local function applyServerConVarValue(valType, spec, rawValue)
 	if valType == SV_CVAR_TYPES.bool then
 		spec.cvar:SetBool(rawValue)
 	elseif valType == SV_CVAR_TYPES.int then
-		if spec.min ~= nil then rawValue = math.max(rawValue, spec.min) end
-		if spec.max ~= nil then rawValue = math.min(rawValue, spec.max) end
+		if spec.min ~= nil then rawValue = math_max(rawValue, spec.min) end
+		if spec.max ~= nil then rawValue = math_min(rawValue, spec.max) end
 		spec.cvar:SetInt(math_Round(rawValue))
 	elseif valType == SV_CVAR_TYPES.float then
-		if not isFiniteNumber(rawValue) then return end
-		if spec.min ~= nil then rawValue = math.max(rawValue, spec.min) end
-		if spec.max ~= nil then rawValue = math.min(rawValue, spec.max) end
+		if spec.min ~= nil then rawValue = math_max(rawValue, spec.min) end
+		if spec.max ~= nil then rawValue = math_min(rawValue, spec.max) end
 		spec.cvar:SetFloat(rawValue)
 	end
 end
@@ -107,6 +117,7 @@ net.Receive(NET.SET_SV_CVAR, function(_, ply)
 		rawValue = net.ReadInt(32)
 	elseif valType == SV_CVAR_TYPES.float then
 		rawValue = net.ReadFloat()
+		if not isFiniteNumber(rawValue) then return end
 	end
 
 	local seqTbl = cfgReqSeq[ply]
@@ -134,6 +145,17 @@ net.Receive(NET.SET_FLINCH_SUB, function(_, ply)
 
 	local enabled = net.ReadBool()
 	flinchSubscribers[ply] = enabled and true or nil
+end)
+
+net.Receive(NET.SET_MUZZLE_AIM_SUB, function(_, ply)
+	if not IsValid(ply) then return end
+
+	local now = CurTime()
+	if (nextMuzzleSubNet[ply] or 0) > now then return end
+	nextMuzzleSubNet[ply] = now + FLINCH_SUB_COOLDOWN
+
+	local enabled = net.ReadBool()
+	muzzleAimSubscribers[ply] = enabled and true or nil
 end)
 
 local function resolveDamageSourcePos(ent, dmg)

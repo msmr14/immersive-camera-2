@@ -8,35 +8,22 @@ local CurTime = CurTime
 local math_Clamp = math.Clamp
 local string_find = string.find
 local string_lower = string.lower
+local table_remove = table.remove
 local isfunction = isfunction
 local isnumber = isnumber
 local isstring = isstring
-local isvector = isvector
 local pcall = pcall
 local ErrorNoHalt = ErrorNoHalt
 
+local DEFAULT_BLACKLIST = I.DEFAULT_BLACKLIST
+local isMWBaseWeapon = I.IsMWBaseWeapon
+local isPlayerInExternalVehicle = I.IsPlayerInExternalVehicle
+local isPlayerRagdolled = I.IsPlayerRagdolled
+local getSharedWeaponAimState = I.GetSharedWeaponAimState
+
 local loggedAdapterErrors = {}
 
-local CROSSBOW_SCOPE_FOV = 25
-local AIM_EPSILON = 0.001
 local VMANIP_GRACE_SEC = 0.12
-
-local DEFAULT_BLACKLIST = {
-	["gmod_camera"] = true,
-	["gmod_tool"] = true,
-	["weapon_physgun"] = true,
-}
-
-local NON_ADS_HOLDTYPES = {
-	["melee"] = true,
-	["melee2"] = true,
-	["knife"] = true,
-	["fist"] = true,
-	["grenade"] = true,
-	["slam"] = true,
-	["camera"] = true,
-	["physgun"] = true,
-}
 
 local handsClassCache = {}
 local customAdapters = {}
@@ -107,12 +94,6 @@ local function isVManipActive()
 	return false
 end
 
-local function isMWBaseWeapon(wep)
-	return wep.IsMGWeapon == true
-		or wep.IsMWBase == true
-		or wep.Base == "mg_base"
-end
-
 local function isWeaponCustomizing(wep)
 	if wep.ARC9 and isfunction(wep.GetCustomize) and wep:GetCustomize() then
 		return true
@@ -148,46 +129,6 @@ local function isWeaponCustomizing(wep)
 	return false
 end
 
-local function isPlayerInExternalVehicle(ply)
-	if ply:InVehicle() then return true end
-	if IsValid(ply:GetDrivingEntity()) then return true end
-	if IsValid(ply:GetNWEntity("GlideVehicle")) then return true end
-	if isfunction(ply.lvsGetVehicle) and IsValid(ply:lvsGetVehicle()) then return true end
-	if isfunction(ply.lfsGetPlane) and IsValid(ply:lfsGetPlane()) then return true end
-	if isfunction(ply.GetSimfphys) and IsValid(ply:GetSimfphys()) then return true end
-
-	return false
-end
-
-local function isPlayerRagdolled(ply)
-	if ply.Fake == true then return true end
-	if ply:GetNWBool("RagmodRagdoll", false) or ply:GetNW2Bool("RagmodRagdoll", false) then return true end
-	if ply:GetNWBool("IsRagdoll", false) or ply:GetNW2Bool("IsRagdoll", false) then return true end
-	if ply:GetNWBool("IsRagdolled", false) or ply:GetNW2Bool("IsRagdolled", false) then return true end
-	if ply:GetNWBool("Ragmod", false) or ply:GetNW2Bool("Ragmod", false) then return true end
-	if IsValid(ply:GetNWEntity("RagmodRagdoll")) or IsValid(ply:GetNW2Entity("RagmodRagdoll")) then return true end
-	if IsValid(ply:GetNWEntity("rm_Ragdoll")) or IsValid(ply:GetNW2Entity("rm_Ragdoll")) then return true end
-	if IsValid(ply:GetNWEntity("Ragdoll")) or IsValid(ply:GetNW2Entity("Ragdoll")) then return true end
-
-	return false
-end
-
-local function isAimBoolTrue(val)
-	return val == true or (isnumber(val) and val > 0)
-end
-
-local function isGenericAiming(wep)
-	if isfunction(wep.GetIronSights) and isAimBoolTrue(wep:GetIronSights()) then return true end
-	if isfunction(wep.GetInSights) and isAimBoolTrue(wep:GetInSights()) then return true end
-	if isfunction(wep.GetIronsights) and isAimBoolTrue(wep:GetIronsights()) then return true end
-	if isfunction(wep.GetAiming) and isAimBoolTrue(wep:GetAiming()) then return true end
-	if wep:GetNWBool("Ironsights", false) or wep:GetNWBool("IronSights", false) then return true end
-	if wep:GetNWBool("M9K_Ironsights", false) then return true end
-	if wep:GetNW2Bool("Ironsights", false) or wep:GetNW2Bool("IronSights", false) then return true end
-
-	return false
-end
-
 -- Returns (isAiming: boolean, aimProgress: number|nil in [0..1])
 local function getWeaponAimState(ply, wep)
 	if not IsValid(wep) or wep.IC2_DisableADSCheck then return false, 0 end
@@ -197,10 +138,10 @@ local function getWeaponAimState(ply, wep)
 		if ok then
 			return aiming == true, clampProgress(progress)
 		end
-		local class = wep:GetClass()
-		if not loggedAdapterErrors[class] then
-			loggedAdapterErrors[class] = true
-			ErrorNoHalt("IC2: IC2_IsAiming error in ", class, ": ", aiming, "\n")
+		local errKey = "wep:" .. wep:GetClass()
+		if not loggedAdapterErrors[errKey] then
+			loggedAdapterErrors[errKey] = true
+			ErrorNoHalt("IC2: IC2_IsAiming error in ", wep:GetClass(), ": ", aiming, "\n")
 		end
 		return false, 0
 	end
@@ -210,94 +151,16 @@ local function getWeaponAimState(ply, wep)
 		local ok, handled, aiming, progress = pcall(adapter.fn, ply, wep)
 		if ok and handled then
 			return aiming == true, clampProgress(progress)
-		elseif not ok and not loggedAdapterErrors[adapter.name] then
-			loggedAdapterErrors[adapter.name] = true
-			ErrorNoHalt("IC2: weapon adapter error in ", adapter.name, ": ", handled, "\n")
+		elseif not ok then
+			local errKey = "adp:" .. adapter.name
+			if not loggedAdapterErrors[errKey] then
+				loggedAdapterErrors[errKey] = true
+				ErrorNoHalt("IC2: weapon adapter error in ", adapter.name, ": ", handled, "\n")
+			end
 		end
 	end
 
-	-- ARC9 (ThinkSights clears local sighted on Safe/NearWall without clearing InSights)
-	if wep.ARC9 then
-		local amt = isfunction(wep.GetSightAmount) and clampProgress(wep:GetSightAmount()) or nil
-		local blocked = (isfunction(wep.GetSafe) and wep:GetSafe() == true)
-			or (isfunction(wep.GetIsNearWall) and wep:GetIsNearWall() == true)
-		local inSights = not blocked and isfunction(wep.GetInSights) and wep:GetInSights() == true
-		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
-	end
-
-	-- TacRP (ArcticTacRP: GetSightAmount 0..1, GetScopeLevel > 0)
-	if wep.ArcticTacRP then
-		local amt = isfunction(wep.GetSightAmount) and clampProgress(wep:GetSightAmount()) or nil
-		local rawLevel = isfunction(wep.GetScopeLevel) and wep:GetScopeLevel() or nil
-		local inSights = isnumber(rawLevel) and rawLevel > 0
-		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt or 0
-	end
-
-	-- ArcCW (continuous GetSightDelta 1..0 -> progress 0..1)
-	if wep.ArcCW then
-		local rawDelta = isfunction(wep.GetSightDelta) and clampProgress(wep:GetSightDelta()) or nil
-		local amt = rawDelta ~= nil and (1 - rawDelta) or nil
-		local sightsState = (ArcCW and ArcCW.STATE_SIGHTS) or 2
-		local inSights = isfunction(wep.GetState) and wep:GetState() == sightsState
-		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
-	end
-
-	-- TFA (continuous IronSightsProgress 0..1)
-	if wep.IsTFAWeapon then
-		local rawProg = isfunction(wep.GetIronSightsProgress)
-			and wep:GetIronSightsProgress()
-			or wep.IronSightsProgress
-		local amt = clampProgress(rawProg)
-		local inSights = isfunction(wep.GetIronSights) and wep:GetIronSights() == true
-		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
-	end
-
-	-- CW 2.0
-	if wep.CW20Weapon then
-		local aimingState = CW_AIMING or 2
-		if wep.dt and wep.dt.State == aimingState then
-			return true, nil
-		end
-
-		return false, 0
-	end
-
-	-- MW Base / MG Base
-	if isMWBaseWeapon(wep) then
-		local amt = isfunction(wep.GetAimDelta) and clampProgress(wep:GetAimDelta()) or nil
-		local inSights = isfunction(wep.GetIsAiming) and wep:GetIsAiming() == true
-		if inSights and amt == nil then return true, nil end
-		return inSights or (amt ~= nil and amt > AIM_EPSILON), amt
-	end
-
-	-- FAS 2.0 (return explicitly so hipfire/bipod RMB does not fall through)
-	if wep.IsFAS2Weapon then
-		local ads = wep.dt and wep.dt.Status == (FAS_STAT_ADS or 1)
-		return ads == true, ads and nil or 0
-	end
-
-	if isGenericAiming(wep) then
-		return true, nil
-	end
-
-	if wep:GetClass() == "weapon_crossbow" and ply:GetFOV() <= CROSSBOW_SCOPE_FOV then
-		return true, nil
-	end
-
-	-- Legacy M9K/CSS fallback: require non-zero vector and non-melee holdtype
-	if isvector(wep.IronSightsPos) and not wep.IronSightsPos:IsZero() and not wep.IC2_NoRightClickADS then
-		local ht = isfunction(wep.GetHoldType) and wep:GetHoldType() or wep.HoldType
-		local lht = isstring(ht) and string_lower(ht) or ""
-		if not NON_ADS_HOLDTYPES[lht] and ply:KeyDown(IN_ATTACK2) then
-			return true, nil
-		end
-	end
-
-	return false, 0
+	return getSharedWeaponAimState(ply, wep)
 end
 
 -- Returns (canImmerse, isAiming, aimProgress, instantExit)
@@ -415,7 +278,7 @@ function IC2.UnregisterWeaponAdapter(name)
 
 	for i = 1, #customAdapters do
 		if customAdapters[i].name == name then
-			table.remove(customAdapters, i)
+			table_remove(customAdapters, i)
 			return true
 		end
 	end
@@ -425,12 +288,12 @@ end
 
 function IC2.GetWeight()
 	local s = I.S
-	return (s and isActiveThisFrame()) and s.camWeight or 0
+	return (s and isActiveThisFrame() and not s.inADSSettled) and s.camWeight or 0
 end
 
 function IC2.IsActive()
 	local s = I.S
-	return s ~= nil and isActiveThisFrame() and s.camWeight > 0.05
+	return s ~= nil and isActiveThisFrame() and not s.inADSSettled and s.camWeight > 0.05
 end
 
 function IC2.IsViewModelHidden()

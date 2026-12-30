@@ -49,6 +49,13 @@ local LOCALES = {
 		HandsAllowCombatDesc = "Allow combat-mode punches to deal damage with IC2 Hands.",
 		HandsDoorKick = "Allow Door Punch Open",
 		HandsDoorKickDesc = "Allow punching unlocked rotating doors open in combat mode.",
+		MuzzleAimSv = "Muzzle-Aim & Bullet Redirect",
+		MuzzleAimSvDesc = "Redirect bullets along the real weapon muzzle (0 = Off, 1 = Client choice, 2 = Force on).",
+		MuzzleAimOff = "Off (0)",
+		MuzzleAimClient = "Client Choice (1)",
+		MuzzleAimForce = "Force On (2)",
+		MuzzleADSSv = "Keep Muzzle-Aim in ADS",
+		MuzzleADSSvDesc = "Keep redirecting bullets to muzzle while aiming down sights.",
 		ResetServer = "Reset Server Settings",
 		ResetServerConfirm = "Reset all IC2 server ConVars to their default values?",
 		ViewGroup = "Camera & Visibility",
@@ -75,6 +82,10 @@ local LOCALES = {
 		DotAmber = "Amber",
 		DotCyan = "Cyan",
 		DotRed = "Red",
+		MuzzleAim = "Muzzle-Aim & Bullet Redirect",
+		MuzzleAimDesc = "Aim dot and fire bullets from the real weapon barrel (when server mode = 1).",
+		Crosshair3D = "3D2D Surface Crosshair",
+		Crosshair3DDesc = "Draw a surface-aligned crosshair on the wall/target hit by the muzzle ray.",
 		RealismGroup = "Motion & Dynamics",
 		Intensity = "Master Motion Intensity",
 		IntensityDesc = "Scales all procedural camera motion effects (0 = off, 1 = normal).",
@@ -155,6 +166,13 @@ local LOCALES = {
 		HandsAllowCombatDesc = "Разрешает ударам кулаками в боевом режиме наносить урон.",
 		HandsDoorKick = "Открывать двери ударом",
 		HandsDoorKickDesc = "Разрешает открывать незапертые поворотные двери ударом в боевом режиме.",
+		MuzzleAimSv = "Стрельба по стволу (Muzzle-Aim)",
+		MuzzleAimSvDesc = "Перенаправляет пули по реальному дулу оружия (0 = Выкл, 1 = Выбор игрока, 2 = Всегда).",
+		MuzzleAimOff = "Выкл (0)",
+		MuzzleAimClient = "Выбор игрока (1)",
+		MuzzleAimForce = "Принудительно (2)",
+		MuzzleADSSv = "Оставлять Muzzle-Aim в ADS",
+		MuzzleADSSvDesc = "Сохраняет перенаправление пуль по дулу во время прицеливания.",
 		ResetServer = "Сбросить серверные настройки",
 		ResetServerConfirm = "Сбросить все серверные ConVar IC2 к значениям по умолчанию?",
 		ViewGroup = "Камера и видимость",
@@ -181,6 +199,10 @@ local LOCALES = {
 		DotAmber = "Янтарный",
 		DotCyan = "Голубой",
 		DotRed = "Красный",
+		MuzzleAim = "Стрельба и прицел по стволу (Muzzle-Aim)",
+		MuzzleAimDesc = "Точка и пули идут из реального дула (когда серверный режим = 1).",
+		Crosshair3D = "3D2D прицел на поверхности",
+		Crosshair3DDesc = "Рисует прицел, прижатый к поверхности в точке попадания луча из ствола.",
 		RealismGroup = "Движение и динамика",
 		Intensity = "Общая интенсивность эффектов",
 		IntensityDesc = "Масштаб всех процедурных эффектов камеры (0 = выкл, 1 = норма).",
@@ -230,13 +252,27 @@ local LOCALES = {
 	},
 }
 
+local cachedLocale = nil
+local cachedLangStr = nil
+local nextLangCheck = 0
+local langCvar = GetConVar("gmod_language")
+
 local function getLocale()
-	local lang = GetConVar("gmod_language")
-	if lang and lang:GetString() == "ru" then
-		return LOCALES.ru
+	local now = RealTime()
+	if cachedLocale and now < nextLangCheck then
+		return cachedLocale
+	end
+	nextLangCheck = now + 2.0
+	if not langCvar then
+		langCvar = GetConVar("gmod_language")
+	end
+	local curLang = langCvar and langCvar:GetString() or "en"
+	if curLang ~= cachedLangStr then
+		cachedLangStr = curLang
+		cachedLocale = curLang == "ru" and LOCALES.ru or LOCALES.en
 	end
 
-	return LOCALES.en
+	return cachedLocale
 end
 
 local function refreshCamiAccess()
@@ -735,6 +771,12 @@ local function populateIC2Panel(panel)
 		{label = L.DotRed, value = 4},
 	}, b.dot_style_min, b.dot_style_max, state)
 
+	viewForm:CheckBox(L.MuzzleAim, "cl_immersive_cam_muzzle_aim")
+	viewForm:ControlHelp(L.MuzzleAimDesc)
+
+	viewForm:CheckBox(L.Crosshair3D, "cl_immersive_cam_crosshair_3d")
+	viewForm:ControlHelp(L.Crosshair3DDesc)
+
 	local blForm = addSection(panel, L.BlacklistGroup)
 	local blBtn = vgui.Create("DButton")
 	blBtn:SetTall(26)
@@ -872,6 +914,16 @@ local function populateIC2Panel(panel)
 
 	addServerCheckBox(serverForm, L.HandsDoorKick, sv.hands_door_kick, state)
 	serverForm:ControlHelp(L.HandsDoorKickDesc)
+
+	addServerComboBox(serverForm, L.MuzzleAimSv, sv.muzzle_aim, {
+		{label = L.MuzzleAimOff, value = 0},
+		{label = L.MuzzleAimClient, value = 1},
+		{label = L.MuzzleAimForce, value = 2},
+	}, state)
+	serverForm:ControlHelp(L.MuzzleAimSvDesc)
+
+	addServerCheckBox(serverForm, L.MuzzleADSSv, sv.muzzle_ads, state)
+	serverForm:ControlHelp(L.MuzzleADSSvDesc)
 
 	local resetSvBtn = vgui.Create("DButton")
 	resetSvBtn:SetText(L.ResetServer)

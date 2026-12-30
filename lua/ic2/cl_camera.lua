@@ -50,8 +50,6 @@ local render_MaterialOverrideByIndex = render.MaterialOverrideByIndex
 local render_EnableClipping = render.EnableClipping
 local render_PushCustomClipPlane = render.PushCustomClipPlane
 local render_PopCustomClipPlane = render.PopCustomClipPlane
-local render_SetBlend = render.SetBlend
-local render_GetBlend = render.GetBlend
 
 local C = {
 	STUDIO_SHADOW_FLAG = STUDIO_SHADOWDEPTHTEXTURE or 1073741824,
@@ -110,11 +108,12 @@ local C = {
 	EYE_Z_FLOOR = -1.5,
 	Z_FLOOR_CLAMP_MIN = -8.5,
 	Z_FLOOR_CLAMP_MAX = 20.0,
-	COLLAR_CLIP_START_PITCH = 38,
-	COLLAR_CLIP_NECK_BLEND = 0.0,
-	TORSO_PROX_FADE_PITCH = 45,
-	TORSO_PROX_FADE_MIN = 4.0,
-	TORSO_PROX_FADE_MAX = 7.0,
+	BODY_CLIP_UPRIGHT = 3.2,
+	BODY_CLIP_DOWN = 5.6,
+	BODY_CLIP_UP = 4.2,
+	BODY_CLIP_START_PITCH = 22,
+	BODY_CLIP_SPAN_PITCH = 55,
+	BODY_CLIP_HAND_MARGIN = 1.5,
 	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
@@ -141,7 +140,6 @@ local C = {
 
 	ADS_VM_HANDOFF_THRESHOLD = 0.002,
 	ADS_BINARY_RATE = 5.0,
-	NECK_TUCK_LERP = 0.35,
 	NECK_TUCK_FALLBACK_Z = 4.0,
 	CONT_ADS_RATE_MIN = 4,
 	WALL_ZNEAR_PAD = 0.35,
@@ -167,7 +165,6 @@ end
 -- Non-zero scale >= 0.01 preserves invertible normal matrices (det = 1e-6) for AO/GI/SSR shaders
 local VEC_HIDE = Vector(0.01, 0.01, 0.01)
 local VEC_ONE = Vector(1, 1, 1)
-local CLIP_DOWN = Vector(0, 0, -1)
 local MAT_HEAD_INVIS = CreateMaterial("IC2_HeadInvis", "UnlitGeneric", {
 	["$alpha"] = 0,
 	["$translucent"] = 1,
@@ -321,6 +318,12 @@ local R_HAND_BONE_CANDIDATES = {
 	"Bip01_R_Hand",
 }
 
+local L_HAND_BONE_CANDIDATES = {
+	"ValveBiped.Bip01_L_Hand",
+	"bip_hand_L",
+	"Bip01_L_Hand",
+}
+
 local WM_CLEAR_BONE_CANDIDATES = {
 	"tag_sight_on",
 	"tag_scope",
@@ -365,6 +368,7 @@ local S = {
 	neckBone = nil,
 	spineBone = nil,
 	rHandBone = nil,
+	lHandBone = nil,
 	headSubtree = {},
 	headHideMats = {},
 	hasFaceMaterial = false,
@@ -386,8 +390,6 @@ local S = {
 	headBoneMutated = false,
 	clipActive = false,
 	savedClipState = false,
-	blendActive = false,
-	savedBlend = 1,
 	hiddenHeadPly = nil,
 	hiddenHeadBone = nil,
 	hiddenNeckBone = nil,
@@ -611,10 +613,6 @@ local function clearHeadMatOverrides()
 		render_PopCustomClipPlane()
 		render_EnableClipping(S.savedClipState)
 	end
-	if S.blendActive then
-		S.blendActive = false
-		render_SetBlend(S.savedBlend)
-	end
 	if not S.matOverrideActive then return end
 	S.matOverrideActive = false
 	local list = S.headHideMats
@@ -668,30 +666,12 @@ local function collapseHeadSubtree(ply)
 	local headMat = ply:GetBoneMatrix(headBone)
 	if not headMat then return end
 
-	-- With dedicated face/neck materials hidden via MAT_HEAD_INVIS, keep Neck1 intact for a round collar.
-	-- Single-atlas fallback collapses Head1 + Neck1 straight down to Spine4 so no brown neck funnel shows.
+	-- Collapse Head1 onto Neck1 origin (never drag down to Spine4, which stretches hoods/collars into a funnel).
+	-- Near-lens collar/chest triangles are clipped cleanly per-player by the camera-facing near clip plane.
 	local tuckPos = headMat:GetTranslation()
 	local neckMat = S.neckBone and S.neckBone >= 0 and S.neckBone < boneCount and ply:GetBoneMatrix(S.neckBone)
-	local spineMat = S.spineBone and S.spineBone >= 0 and S.spineBone < boneCount and ply:GetBoneMatrix(S.spineBone)
-	if S.hasFaceMaterial then
-		if neckMat and spineMat then
-			local nPos = neckMat:GetTranslation()
-			local sPos = spineMat:GetTranslation()
-			tuckPos.x = nPos.x + (sPos.x - nPos.x) * C.NECK_TUCK_LERP
-			tuckPos.y = nPos.y + (sPos.y - nPos.y) * C.NECK_TUCK_LERP
-			tuckPos.z = nPos.z + (sPos.z - nPos.z) * C.NECK_TUCK_LERP
-		elseif neckMat then
-			tuckPos = neckMat:GetTranslation()
-		elseif spineMat then
-			tuckPos = spineMat:GetTranslation()
-		else
-			tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
-		end
-	elseif spineMat then
-		tuckPos = spineMat:GetTranslation()
-	elseif neckMat then
+	if neckMat then
 		tuckPos = neckMat:GetTranslation()
-		tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
 	else
 		tuckPos.z = tuckPos.z - C.NECK_TUCK_FALLBACK_Z
 	end
@@ -966,6 +946,7 @@ local function updateModelCache(ply, now)
 			S.neckBone = nil
 			S.spineBone = nil
 			S.rHandBone = nil
+			S.lHandBone = nil
 			S.headSubtree = {}
 			S.headHideMats = {}
 			S.hasFaceMaterial = false
@@ -978,7 +959,8 @@ local function updateModelCache(ply, now)
 	end
 
 	if mdl == S.lastModel and boneCount == S.lastBoneCount then
-		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone or not S.rHandBone or not S.eyeAttID
+		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone
+			or not S.rHandBone or not S.lHandBone or not S.eyeAttID
 		if needBoneRetry and S.boneRetryCount < C.MAX_BONE_RETRIES and now >= S.nextAttRetry then
 			S.boneRetryCount = S.boneRetryCount + 1
 			if not S.headBone and not S.isHeadHiddenThisPass then
@@ -1000,6 +982,9 @@ local function updateModelCache(ply, now)
 			if not S.rHandBone then
 				S.rHandBone = findBoneFromCandidates(ply, boneCount, R_HAND_BONE_CANDIDATES)
 			end
+			if not S.lHandBone then
+				S.lHandBone = findBoneFromCandidates(ply, boneCount, L_HAND_BONE_CANDIDATES)
+			end
 			if not S.eyeAttID then
 				S.eyeAttID = findEyeAttachment(ply)
 			end
@@ -1019,6 +1004,7 @@ local function updateModelCache(ply, now)
 	S.neckBone = findBoneFromCandidates(ply, boneCount, NECK_BONE_CANDIDATES)
 	S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
 	S.rHandBone = findBoneFromCandidates(ply, boneCount, R_HAND_BONE_CANDIDATES)
+	S.lHandBone = findBoneFromCandidates(ply, boneCount, L_HAND_BONE_CANDIDATES)
 	S.headSubtree = {}
 	S.headHideMats, S.hasFaceMaterial = buildHeadHideMaterials(ply)
 	S.eyeAttID = findEyeAttachment(ply)
@@ -1577,27 +1563,14 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 	util_TraceHull(TRACE_CAM)
 
 	if CAM_TRACE_OUT.StartSolid then
-		-- Try a zero-radius line trace from eye before falling back to waist height
+		-- Zero-radius ray from eye stays at eye height instead of dropping into the waist/ribcage
 		TRACE_RAY.start:Set(baseEyePos)
 		SCRATCH.rayEnd:Set(SCRATCH.camPos)
 		util_TraceLine(TRACE_RAY)
+		clearCameraFilter()
 		if not RAY_TRACE_OUT.StartSolid then
-			clearCameraFilter()
 			return (RAY_TRACE_OUT.Hit and isFiniteVector(RAY_TRACE_OUT.HitPos))
 				and RAY_TRACE_OUT.HitPos or SCRATCH.camPos
-		end
-
-		-- Retry from hull center (always inside open space when player is pressed into a corner)
-		local pPos = ply:GetPos()
-		TRACE_CAM.start.x = pPos.x
-		TRACE_CAM.start.y = pPos.y
-		TRACE_CAM.start.z = pPos.z + (ply:Crouching() and 18 or 32)
-		TRACE_CAM.endpos:Set(SCRATCH.camPos)
-		util_TraceHull(TRACE_CAM)
-		clearCameraFilter()
-		if not CAM_TRACE_OUT.StartSolid then
-			return (CAM_TRACE_OUT.Hit and isFiniteVector(CAM_TRACE_OUT.HitPos))
-				and CAM_TRACE_OUT.HitPos or SCRATCH.camPos
 		end
 		return baseEyePos
 	end
@@ -2026,7 +1999,7 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	lerpVectorInPlace(VIEW_DATA.origin, optW, baseOrigin, hitPos)
 	if not isFiniteVector(VIEW_DATA.origin) then
 		VIEW_DATA.origin:Set(baseEyePos)
-	elseif not noclip and optW > 0 and optW < 1 then
+	elseif not noclip and optW > 0 and optW < 1 and baseOrigin:DistToSqr(baseEyePos) > 0.25 then
 		-- Prevent weapon CalcView shake/recoil in baseOrigin from poking through oblique walls mid-blend
 		SCRATCH.camPos:Set(VIEW_DATA.origin)
 		local finalHit = clampCameraToWorld(ply, activeWep, baseEyePos, false, 1)
@@ -2080,37 +2053,48 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	return VIEW_DATA
 end)
 
-local function applyLookDownClipPlane(ply)
-	if VIEW_DATA.angles.p <= C.COLLAR_CLIP_START_PITCH then return end
-	local sPos = getValidBonePos(ply, S.spineBone, S.lastBoneCount)
-	if not sPos then return end
+-- Camera-facing per-player extended near clip plane:
+-- clips near-lens collar/chest/gorget/hood triangles at every angle (incl. -89/89, jump_ar2, walls)
+-- without turning the player invisible, slicing arms horizontally, or reducing world Z-precision.
+local function applyBodyClipPlane(ply)
+	if S.camSyncFrame ~= FrameNumber() then return end
 
-	local planeZ = sPos.z
-	local nPos = getValidBonePos(ply, S.neckBone, S.lastBoneCount)
-	if nPos and nPos.z > sPos.z then
-		planeZ = sPos.z + (nPos.z - sPos.z) * C.COLLAR_CLIP_NECK_BLEND
-	end
+	local camPos = VIEW_DATA.origin
+	local camAng = VIEW_DATA.angles
+	local camFwd = camAng:Forward()
+	local mdlScale = S.mdlScale
+	local p = camAng.p
+	local downT = smoothStep((p - C.BODY_CLIP_START_PITCH) / C.BODY_CLIP_SPAN_PITCH)
+	local upT = smoothStep((-p - C.BODY_CLIP_START_PITCH) / C.BODY_CLIP_SPAN_PITCH)
+	local maxSafe = (C.BODY_CLIP_UPRIGHT
+		+ downT * (C.BODY_CLIP_DOWN - C.BODY_CLIP_UPRIGHT)
+		+ upT * (C.BODY_CLIP_UP - C.BODY_CLIP_UPRIGHT)) * mdlScale
 
-	-- Fade body out only if camera is literally pressed inside the chest against a wall
-	if VIEW_DATA.angles.p > C.TORSO_PROX_FADE_PITCH then
-		local dx = VIEW_DATA.origin.x - sPos.x
-		local dy = VIEW_DATA.origin.y - sPos.y
-		local d2D = math_sqrt(dx * dx + dy * dy)
-		if d2D < C.TORSO_PROX_FADE_MAX and VIEW_DATA.origin.z <= planeZ + 6 then
-			local alpha = smoothStep(
-				(d2D - C.TORSO_PROX_FADE_MIN) / (C.TORSO_PROX_FADE_MAX - C.TORSO_PROX_FADE_MIN)
-			)
-			if alpha < 0.08 then
-				alpha = 0
-			end
-			S.savedBlend = render_GetBlend()
-			S.blendActive = true
-			render_SetBlend(S.savedBlend * alpha)
+	local rPos = getValidBonePos(ply, S.rHandBone, S.lastBoneCount)
+	if rPos then
+		local proj = (rPos.x - camPos.x) * camFwd.x
+			+ (rPos.y - camPos.y) * camFwd.y
+			+ (rPos.z - camPos.z) * camFwd.z
+		if proj > 1.0 then
+			local allow = proj - C.BODY_CLIP_HAND_MARGIN * mdlScale
+			if allow < maxSafe then maxSafe = allow end
 		end
 	end
 
+	local lPos = getValidBonePos(ply, S.lHandBone, S.lastBoneCount)
+	if lPos then
+		local proj = (lPos.x - camPos.x) * camFwd.x
+			+ (lPos.y - camPos.y) * camFwd.y
+			+ (lPos.z - camPos.z) * camFwd.z
+		if proj > 1.0 then
+			local allow = proj - C.BODY_CLIP_HAND_MARGIN * mdlScale
+			if allow < maxSafe then maxSafe = allow end
+		end
+	end
+
+	if maxSafe <= 0.1 then return end
 	S.savedClipState = render_EnableClipping(true)
-	render_PushCustomClipPlane(CLIP_DOWN, -planeZ)
+	render_PushCustomClipPlane(camFwd, camPos:Dot(camFwd) + maxSafe)
 	S.clipActive = true
 end
 
@@ -2141,8 +2125,8 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 		end
 	end
 
-	-- Looking down (or jumping / nose-to-wall): clip hollow collar/chest rim horizontally above arms
-	applyLookDownClipPlane(ply)
+	-- Camera-facing per-player near clip plane removes collar/chest/gorget triangles near the lens
+	applyBodyClipPlane(ply)
 
 	-- Always attach BuildBonePositions so head geometry attached to material [0] also collapses cleanly
 	ensureBoneCallback(ply)

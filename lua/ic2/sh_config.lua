@@ -36,12 +36,17 @@ I.BOUNDS = {
 	hands_max_mass_max = 500,
 	hands_loadout_min = 0,
 	hands_loadout_max = 2,
+	muzzle_aim_min = 0,
+	muzzle_aim_max = 2,
+	muzzle_ads_min = 0,
+	muzzle_ads_max = 1,
 }
 
 I.NET = {
 	FLINCH = "IC2_DamageFlinch",
 	SET_SV_CVAR = "IC2_SetServerConVar",
 	SET_FLINCH_SUB = "IC2_SetFlinchSub",
+	SET_MUZZLE_AIM_SUB = "IC2_SetMuzzleAimSub",
 	FLINCH_RESYNC = "IC2_FlinchResync",
 }
 
@@ -53,6 +58,18 @@ I.SV_CVAR_TYPES = {
 
 function I.IsFiniteNumber(val)
 	return isnumber(val) and val == val and val ~= math_huge and val ~= -math_huge
+end
+
+function I.IsPlayerInExternalVehicle(ply)
+	if not IsValid(ply) then return false end
+	if ply:InVehicle() then return true end
+	if isfunction(ply.GetDrivingEntity) and IsValid(ply:GetDrivingEntity()) then return true end
+	if IsValid(ply:GetNWEntity("GlideVehicle")) then return true end
+	if isfunction(ply.lvsGetVehicle) and IsValid(ply:lvsGetVehicle()) then return true end
+	if isfunction(ply.lfsGetPlane) and IsValid(ply:lfsGetPlane()) then return true end
+	if isfunction(ply.GetSimfphys) and IsValid(ply:GetSimfphys()) then return true end
+
+	return false
 end
 
 function I.IsBasicAdmin(ply)
@@ -171,6 +188,24 @@ local SV_CVAR_DEFS = {
 		default = "1",
 		notify = true,
 		help = "Allow punching unlocked rotating doors open in combat mode",
+	},
+	{
+		key = "muzzle_aim",
+		name = "sv_ic2_muzzle_aim",
+		type = "int",
+		min = I.BOUNDS.muzzle_aim_min,
+		max = I.BOUNDS.muzzle_aim_max,
+		default = "0",
+		notify = true,
+		help = "Muzzle-based bullet/crosshair aim (0 = Off, 1 = Client choice, 2 = Force on)",
+	},
+	{
+		key = "muzzle_ads",
+		name = "sv_ic2_muzzle_ads",
+		type = "bool",
+		default = "0",
+		notify = true,
+		help = "Keep muzzle bullet redirection while aiming down sights",
 	},
 }
 

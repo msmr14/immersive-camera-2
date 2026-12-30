@@ -32,6 +32,8 @@ local CL_DEFAULTS = {
 	cl_immersive_cam_draw_dot = "1",
 	cl_immersive_cam_dot_size = "3",
 	cl_immersive_cam_dot_style = "0",
+	cl_immersive_cam_muzzle_aim = "0",
+	cl_immersive_cam_crosshair_3d = "0",
 	cl_immersive_cam_znear = "2.0",
 	cl_immersive_cam_hide_head = "1",
 	cl_immersive_cam_hide_viewmodel = "1",
@@ -167,6 +169,14 @@ local CL_CVARS = {
 		"Aiming dot color (0 = White, 1 = Green, 2 = Amber, 3 = Cyan, 4 = Red)",
 		BOUNDS.dot_style_min, BOUNDS.dot_style_max
 	),
+	muzzle_aim = CreateClientConVar(
+		"cl_immersive_cam_muzzle_aim", CL_DEFAULTS.cl_immersive_cam_muzzle_aim, true, false,
+		"Redirect bullets and aiming dot along the weapon muzzle (when server allows)"
+	),
+	crosshair_3d = CreateClientConVar(
+		"cl_immersive_cam_crosshair_3d", CL_DEFAULTS.cl_immersive_cam_crosshair_3d, true, false,
+		"Draw surface-aligned 3D2D crosshair at the muzzle impact point"
+	),
 	znear = CreateClientConVar(
 		"cl_immersive_cam_znear", CL_DEFAULTS.cl_immersive_cam_znear, true, false,
 		"Camera near clip plane (raise to clip chest, lower for close hands)",
@@ -228,8 +238,14 @@ local isBatching = false
 local lastSyncedFlinch = nil
 local nextFlinchSyncAt = 0
 local pendingFlinchTimer = "IC2_FlinchSubFlush"
-local nextSvSendAt = {}
-local pendingSvTimer = "IC2_SvSendFlush_"
+local lastSyncedMuzzle = nil
+local nextMuzzleSyncAt = 0
+local pendingMuzzleTimer = "IC2_MuzzleSubFlush"
+local pendingMuzzleForce = false
+local svSendQueue = {}
+local nextSvSendAt = 0
+local pendingSvTimer = "IC2_SvSendFlush"
+local table_remove = table.remove
 local MAX_BLACKLIST_BYTES = 262144
 local MAX_CLASS_LEN = 128
 
@@ -348,6 +364,8 @@ local function refreshClientConfig(force, writeBack)
 	CFG.draw_dot = CL_CVARS.draw_dot:GetBool()
 	CFG.dot_size = readClampedInt(CL_CVARS.dot_size, BOUNDS.dot_size_min, BOUNDS.dot_size_max, 3, writeBack)
 	CFG.dot_style = readClampedInt(CL_CVARS.dot_style, BOUNDS.dot_style_min, BOUNDS.dot_style_max, 0, writeBack)
+	CFG.muzzle_aim = CL_CVARS.muzzle_aim:GetBool()
+	CFG.crosshair_3d = CL_CVARS.crosshair_3d:GetBool()
 	CFG.znear = readClampedFloat(CL_CVARS.znear, BOUNDS.znear_min, BOUNDS.znear_max, 2.0, writeBack)
 	CFG.hide_head = CL_CVARS.hide_head:GetBool()
 	CFG.hide_viewmodel = CL_CVARS.hide_viewmodel:GetBool()
@@ -391,6 +409,36 @@ local function syncFlinchSub(force)
 	end)
 end
 
+local function flushMuzzleAimSub(force)
+	if not IsValid(LocalPlayer()) then return end
+
+	local useForce = force or pendingMuzzleForce
+	pendingMuzzleForce = false
+	local enabled = CL_CVARS.enable:GetBool() and CL_CVARS.muzzle_aim:GetBool()
+	if not useForce and lastSyncedMuzzle == enabled then return end
+	lastSyncedMuzzle = enabled
+	nextMuzzleSyncAt = CurTime() + 0.3
+
+	net.Start(NET.SET_MUZZLE_AIM_SUB)
+		net.WriteBool(enabled)
+	net.SendToServer()
+end
+
+local function syncMuzzleAimSub(force)
+	pendingMuzzleForce = pendingMuzzleForce or force
+	local now = CurTime()
+	if pendingMuzzleForce and now >= nextMuzzleSyncAt then
+		timer.Remove(pendingMuzzleTimer)
+		flushMuzzleAimSub(true)
+		return
+	end
+
+	local delay = math.max(0.3, nextMuzzleSyncAt - now)
+	timer.Create(pendingMuzzleTimer, delay, 1, function()
+		flushMuzzleAimSub(false)
+	end)
+end
+
 function I.ResetClientConfigBatch()
 	isBatching = true
 
@@ -401,6 +449,7 @@ function I.ResetClientConfigBatch()
 	isBatching = false
 	refreshClientConfig(true)
 	syncFlinchSub(false)
+	syncMuzzleAimSub(false)
 end
 
 function I.ApplyClientPreset(presetKey)
@@ -418,6 +467,7 @@ function I.ApplyClientPreset(presetKey)
 
 	refreshClientConfig(true)
 	syncFlinchSub(false)
+	syncMuzzleAimSub(false)
 
 	return true
 end
@@ -445,6 +495,16 @@ local function dispatchServerConVar(spec, valType, normalized)
 	net.SendToServer()
 end
 
+local function flushSvSendQueue()
+	if #svSendQueue == 0 then return end
+	local item = table_remove(svSendQueue, 1)
+	nextSvSendAt = CurTime() + 0.08
+	dispatchServerConVar(item.spec, item.valType, item.normalized)
+	if #svSendQueue > 0 then
+		timer.Create(pendingSvTimer, 0.08, 1, flushSvSendQueue)
+	end
+end
+
 function I.SendServerConVar(cvarName, value)
 	local spec = SV_CVAR_BY_NAME[cvarName]
 	if not spec then return end
@@ -464,27 +524,35 @@ function I.SendServerConVar(cvarName, value)
 		normalized = valType == SV_CVAR_TYPES.int and math_Round(numVal) or numVal
 	end
 
-	-- Match server CurTime() cooldown clock so host_timescale < 1 never drops updates
+	-- Global FIFO queue spaced above server CFG_COOLDOWN (0.05s) so bulk resets never drop ConVars
 	local now = CurTime()
-	local readyAt = nextSvSendAt[spec.name] or 0
-	local timerKey = pendingSvTimer .. spec.name
-	if now >= readyAt and not timer.Exists(timerKey) then
-		nextSvSendAt[spec.name] = now + 0.08
+	if #svSendQueue == 0 and now >= nextSvSendAt then
+		nextSvSendAt = now + 0.08
 		dispatchServerConVar(spec, valType, normalized)
 		return
 	end
 
-	timer.Create(timerKey, math.max(0.08, readyAt - now), 1, function()
-		nextSvSendAt[spec.name] = CurTime() + 0.08
-		dispatchServerConVar(spec, valType, normalized)
-	end)
+	for i = 1, #svSendQueue do
+		if svSendQueue[i].spec.name == spec.name then
+			svSendQueue[i].normalized = normalized
+			return
+		end
+	end
+	svSendQueue[#svSendQueue + 1] = {
+		spec = spec,
+		valType = valType,
+		normalized = normalized,
+	}
+	if not timer.Exists(pendingSvTimer) then
+		timer.Create(pendingSvTimer, math.max(0.08, nextSvSendAt - now), 1, flushSvSendQueue)
+	end
 end
 
 hook.Add("ShutDown", "IC2_CfgTimersCleanup", function()
 	timer.Remove(pendingFlinchTimer)
-	for name in pairs(SV_CVAR_BY_NAME) do
-		timer.Remove(pendingSvTimer .. name)
-	end
+	timer.Remove(pendingMuzzleTimer)
+	timer.Remove(pendingSvTimer)
+	svSendQueue = {}
 end)
 
 loadUserBlacklist()
@@ -506,21 +574,30 @@ end, "IC2_FlinchSubSync")
 cvars.AddChangeCallback("cl_immersive_cam_enable", function()
 	if isBatching then return end
 	syncFlinchSub(false)
+	syncMuzzleAimSub(false)
 end, "IC2_FlinchEnableSync")
+
+cvars.AddChangeCallback("cl_immersive_cam_muzzle_aim", function()
+	if isBatching then return end
+	syncMuzzleAimSub(false)
+end, "IC2_MuzzleSubSync")
 
 hook.Add("InitPostEntity", "IC2_FlinchSubInit", function()
 	syncFlinchSub(true)
+	syncMuzzleAimSub(true)
 end)
 
 hook.Add("OnReloaded", "IC2_FlinchSubReload", function()
 	if IsValid(LocalPlayer()) then
 		syncFlinchSub(true)
+		syncMuzzleAimSub(true)
 	end
 end)
 
 net.Receive(NET.FLINCH_RESYNC, function()
 	timer.Simple(math.Rand(0.1, 1.5), function()
 		syncFlinchSub(true)
+		syncMuzzleAimSub(true)
 	end)
 end)
 
