@@ -98,7 +98,7 @@ local C = {
 	DOWN_FOV_PAD_MAX = 1.0,
 	UP_START_PITCH = 20,
 	UP_SPAN_PITCH = 65,
-	UP_EXTRA_FWD = 1.5,
+	UP_EXTRA_FWD = 4.0,
 	NO_HEAD_HIDE_EXTRA_FWD = 1.5,
 	NECK_Z_PAD = 1.5,
 	EYE_Z_FLOOR = -1.5,
@@ -361,6 +361,14 @@ local S = {
 	mdlScale = 1.0,
 	wmLastModel = "",
 	wmClearBones = {},
+
+	hasRealHead = false,
+	realHeadRelPly = Vector(0, 0, 0),
+	realHeadAng = Angle(0, 0, 0),
+	realHeadFrame = -10,
+	hasLocalEyeAtt = false,
+	localEyeAttPos = Vector(0, 0, 0),
+	localEyeAttAng = Angle(0, 0, 0),
 
 	isHeadHiddenThisPass = false,
 	headBoneMutated = false,
@@ -701,8 +709,30 @@ local function ensureBoneCallback(ply)
 
 	S.boneCallbackEnt = ply
 	S.boneCallbackID = ply:AddCallback("BuildBonePositions", function(ent, numbones)
-		if not S.isHeadHiddenThisPass or ent ~= S.hiddenHeadPly then return end
 		if not numbones or numbones ~= S.lastBoneCount then return end
+		if ent:GetModel() ~= S.lastModel then return end
+
+		-- Always capture real un-collapsed Head1 pose BEFORE collapseHeadSubtree moves it to Spine4
+		local hBone = S.headBone
+		if hBone and hBone >= 0 and hBone < numbones then
+			local realMat = ent:GetBoneMatrix(hBone)
+			if realMat then
+				local rScale = realMat:GetScale()
+				local rPos = realMat:GetTranslation()
+				local rAng = realMat:GetAngles()
+				if rScale.x > 0.5 and isFiniteVector(rPos) and not rPos:IsZero() and isFiniteAngle(rAng) then
+					local pPos = ent:GetPos()
+					S.realHeadRelPly.x = rPos.x - pPos.x
+					S.realHeadRelPly.y = rPos.y - pPos.y
+					S.realHeadRelPly.z = rPos.z - pPos.z
+					S.realHeadAng:Set(rAng)
+					S.realHeadFrame = FrameNumber()
+					S.hasRealHead = true
+				end
+			end
+		end
+
+		if not S.isHeadHiddenThisPass or ent ~= S.hiddenHeadPly then return end
 		if ent:GetModel() ~= S.hiddenHeadModel then return end
 		collapseHeadSubtree(ent)
 	end)
@@ -732,6 +762,8 @@ local function resetDynamicState(angles, health)
 	S.smoothRefZRel = C.EYE_Z_FLOOR
 	S.smoothZNear = CFG.znear
 	S.hasBodyRef = false
+	S.hasRealHead = false
+	S.realHeadFrame = -10
 	S.smoothEyeOff:Zero()
 	S.smoothHeadP = 0
 	S.smoothHeadY = 0
@@ -882,6 +914,20 @@ local function buildHeadHideMaterials(ply)
 	return out, foundFace
 end
 
+local function captureLocalEyeAtt(ply, hMat)
+	if S.hasLocalEyeAtt or not S.eyeAttID or not hMat or hMat:GetScale().x <= 0.5 then return end
+	local att = ply:GetAttachment(S.eyeAttID)
+	if not att or not isFiniteVector(att.Pos) or not isFiniteAngle(att.Ang) then return end
+	local hPos = hMat:GetTranslation()
+	local hAng = hMat:GetAngles()
+	if not isFiniteVector(hPos) or not isFiniteAngle(hAng) then return end
+	if att.Pos:DistToSqr(hPos) >= 400 then return end
+	local lp, la = WorldToLocal(att.Pos, att.Ang, hPos, hAng)
+	S.localEyeAttPos:Set(lp)
+	S.localEyeAttAng:Set(la)
+	S.hasLocalEyeAtt = true
+end
+
 local function updateModelCache(ply, now)
 	local mdl = ply:GetModel()
 	local boneCount = ply:GetBoneCount()
@@ -899,6 +945,9 @@ local function updateModelCache(ply, now)
 			S.headHideMats = {}
 			S.hasFaceMaterial = false
 			S.eyeAttID = nil
+			S.hasRealHead = false
+			S.realHeadFrame = -10
+			S.hasLocalEyeAtt = false
 		end
 		return nil
 	end
@@ -949,9 +998,15 @@ local function updateModelCache(ply, now)
 	S.headHideMats, S.hasFaceMaterial = buildHeadHideMaterials(ply)
 	S.eyeAttID = findEyeAttachment(ply)
 	S.nextAttRetry = now + C.EYE_ATT_RETRY_INTERVAL
+	S.hasRealHead = false
+	S.realHeadFrame = -10
+	S.hasLocalEyeAtt = false
 
 	if S.headBone and S.headBone >= 0 then
 		buildHeadSubtree(ply, S.headBone)
+		if not S.isHeadHiddenThisPass then
+			captureLocalEyeAtt(ply, ply:GetBoneMatrix(S.headBone))
+		end
 	end
 
 	ensureBoneCallback(ply)
@@ -1220,21 +1275,54 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local headDeltaP, headDeltaY, rawHeadR, headFade = 0, 0, 0, 0
 	local mdlScale = math_Clamp(ply:GetModelScale() or 1, C.MIN_MODEL_SCALE, C.MAX_MODEL_SCALE)
 
-	local att = S.eyeAttID and ply:GetAttachment(S.eyeAttID)
-	local hasValidAtt = att
-		and isFiniteVector(att.Pos)
-		and not att.Pos:IsZero()
-		and att.Pos:DistToSqr(baseEyePos) < C.EYE_OFFSET_MAX_DIST_SQR
+	local eyeSrcPos, eyeSrcAng
+	local freshRealHead = S.hasRealHead and (FrameNumber() - S.realHeadFrame) <= 4
+	if freshRealHead then
+		local pPos = ply:GetPos()
+		local hPos = SCRATCH.rayEnd
+		hPos.x = pPos.x + S.realHeadRelPly.x
+		hPos.y = pPos.y + S.realHeadRelPly.y
+		hPos.z = pPos.z + S.realHeadRelPly.z
+		if S.hasLocalEyeAtt then
+			eyeSrcPos, eyeSrcAng = LocalToWorld(S.localEyeAttPos, S.localEyeAttAng, hPos, S.realHeadAng)
+		else
+			eyeSrcPos = hPos
+			eyeSrcAng = S.realHeadAng
+		end
+	else
+		local att = S.eyeAttID and ply:GetAttachment(S.eyeAttID)
+		local hMat = S.headBone and S.headBone >= 0 and S.headBone < S.lastBoneCount
+			and ply:GetBoneMatrix(S.headBone) or nil
+		local headUncollapsed = hMat and hMat:GetScale().x > 0.5
+		if headUncollapsed and att and isFiniteVector(att.Pos) and not att.Pos:IsZero() then
+			eyeSrcPos = att.Pos
+			eyeSrcAng = att.Ang
+			captureLocalEyeAtt(ply, hMat)
+		elseif headUncollapsed then
+			eyeSrcPos = hMat:GetTranslation()
+			eyeSrcAng = hMat:GetAngles()
+		end
+	end
 
-	if hasValidAtt then
-		rawOffX = att.Pos.x - baseEyePos.x
-		rawOffY = att.Pos.y - baseEyePos.y
-		rawOffZ = att.Pos.z - baseEyePos.z
+	local hasValidEye = eyeSrcPos
+		and isFiniteVector(eyeSrcPos)
+		and not eyeSrcPos:IsZero()
+		and eyeSrcPos:DistToSqr(baseEyePos) < C.EYE_OFFSET_MAX_DIST_SQR
 
-		if CFG.realism and isFiniteAngle(att.Ang) then
-			local dp = math_AngleDifference(att.Ang.p, baseEyeAng.p)
-			local dy = math_AngleDifference(att.Ang.y, baseEyeAng.y)
-			local dr = math_AngleDifference(att.Ang.r, baseEyeAng.r)
+	if not hasValidEye and S.hasEyeOff then
+		-- Hold last valid un-collapsed eye offset instead of falling back to collapsed Spine4
+		rawOffX = S.smoothEyeOff.x
+		rawOffY = S.smoothEyeOff.y
+		rawOffZ = S.smoothEyeOff.z
+	elseif hasValidEye then
+		rawOffX = eyeSrcPos.x - baseEyePos.x
+		rawOffY = eyeSrcPos.y - baseEyePos.y
+		rawOffZ = eyeSrcPos.z - baseEyePos.z
+
+		if CFG.realism and isFiniteAngle(eyeSrcAng) then
+			local dp = math_AngleDifference(eyeSrcAng.p, baseEyeAng.p)
+			local dy = math_AngleDifference(eyeSrcAng.y, baseEyeAng.y)
+			local dr = math_AngleDifference(eyeSrcAng.r, baseEyeAng.r)
 
 			local maxDiv = math_max(math_abs(dp), math_abs(dy), math_abs(dr))
 			local divFade = 1 - math_Clamp((maxDiv - C.REALISM_FADE_START_DEG) / C.REALISM_FADE_SPAN_DEG, 0, 1)
@@ -1253,13 +1341,6 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 				headDeltaP = math_Clamp(dp * scale, -C.REALISM_MAX_PITCH, C.REALISM_MAX_PITCH) * headFade
 				headDeltaY = math_Clamp(dy * scale, -C.REALISM_MAX_YAW, C.REALISM_MAX_YAW) * headFade
 			end
-		end
-	else
-		local headPos = getSafeBonePos(ply, S.headBone, baseEyePos)
-		if headPos then
-			rawOffX = headPos.x - baseEyePos.x
-			rawOffY = headPos.y - baseEyePos.y
-			rawOffZ = headPos.z - baseEyePos.z
 		end
 	end
 
