@@ -82,10 +82,6 @@ local C = {
 
 	EYE_OFFSET_MAX_XY = 18,
 	EYE_OFFSET_MAX_Z = 20,
-	EYE_FWD_MAX_COMBAT = 2.5,
-	EYE_RGT_MAX_COMBAT = 2.5,
-	EYE_Z_UP_MAX_COMBAT = 2.0,
-	EYE_Z_DOWN_MAX_COMBAT = 1.5,
 	EYE_OFFSET_MAX_DIST_SQR = 3600,
 	EYE_ATT_RETRY_INTERVAL = 0.25,
 	MAX_BONE_RETRIES = 4,
@@ -1062,7 +1058,7 @@ local function getSafeBonePos(ply, boneId, baseEyePos)
 	return pos
 end
 
-local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
+local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local rawOffX, rawOffY, rawOffZ = 0, 0, 0
 	local headDeltaP, headDeltaY, headDeltaR = 0, 0, 0
 	local mdlScale = math_Clamp(ply:GetModelScale() or 1, C.MIN_MODEL_SCALE, C.MAX_MODEL_SCALE)
@@ -1109,25 +1105,10 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
 		end
 	end
 
-	-- Pitch-gate offset in yaw basis: keep forward combat tight around EyePos(), bloom out when looking down
-	SCRATCH.yawAng.p = 0
-	SCRATCH.yawAng.y = baseEyeAng.y
-	SCRATCH.yawAng.r = 0
-	local yawFwd = SCRATCH.yawAng:Forward()
-	local yawRgt = SCRATCH.yawAng:Right()
-
-	local rawFwd = rawOffX * yawFwd.x + rawOffY * yawFwd.y
-	local rawRgt = rawOffX * yawRgt.x + rawOffY * yawRgt.y
-	local maxFwd = Lerp(bodyViewW, C.EYE_FWD_MAX_COMBAT, C.EYE_OFFSET_MAX_XY) * mdlScale
-	local maxRgt = Lerp(bodyViewW, C.EYE_RGT_MAX_COMBAT, C.EYE_OFFSET_MAX_XY) * mdlScale
-	local maxZUp = Lerp(bodyViewW, C.EYE_Z_UP_MAX_COMBAT, C.EYE_OFFSET_MAX_Z) * mdlScale
-	local maxZDn = Lerp(bodyViewW, C.EYE_Z_DOWN_MAX_COMBAT, C.EYE_OFFSET_MAX_Z) * mdlScale
-	rawFwd = math_Clamp(rawFwd, -maxFwd, maxFwd)
-	rawRgt = math_Clamp(rawRgt, -maxRgt, maxRgt)
-	rawOffZ = math_Clamp(rawOffZ, -maxZDn, maxZUp)
-
-	local clampedX = yawFwd.x * rawFwd + yawRgt.x * rawRgt
-	local clampedY = yawFwd.y * rawFwd + yawRgt.y * rawRgt
+	-- Always keep camera at real character eye attachment (IC2_LockVMToCamera locks VM at 0u error during ADS)
+	rawOffX = math_Clamp(rawOffX, -C.EYE_OFFSET_MAX_XY * mdlScale, C.EYE_OFFSET_MAX_XY * mdlScale)
+	rawOffY = math_Clamp(rawOffY, -C.EYE_OFFSET_MAX_XY * mdlScale, C.EYE_OFFSET_MAX_XY * mdlScale)
+	rawOffZ = math_Clamp(rawOffZ, -C.EYE_OFFSET_MAX_Z * mdlScale, C.EYE_OFFSET_MAX_Z * mdlScale)
 
 	-- High-pass filter head roll so sustained two-handed rifle cant decays to level horizon
 	S.headRollBase = Lerp(damp(C.ROLL_HIGHPASS_RATE, dt), S.headRollBase, headDeltaR)
@@ -1145,14 +1126,14 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
 	local headRate = 3.0 * math_exp((CFG.smooth - 1) * 0.1577)
 	local eyeRate = math_Clamp(headRate * 1.1, 4, 30)
 	if not S.hasEyeOff or crouchTransition then
-		S.smoothEyeOff.x = clampedX
-		S.smoothEyeOff.y = clampedY
+		S.smoothEyeOff.x = rawOffX
+		S.smoothEyeOff.y = rawOffY
 		S.smoothEyeOff.z = rawOffZ
 		S.hasEyeOff = true
 	else
 		local posAlpha = damp(eyeRate, dt)
-		S.smoothEyeOff.x = Lerp(posAlpha, S.smoothEyeOff.x, clampedX)
-		S.smoothEyeOff.y = Lerp(posAlpha, S.smoothEyeOff.y, clampedY)
+		S.smoothEyeOff.x = Lerp(posAlpha, S.smoothEyeOff.x, rawOffX)
+		S.smoothEyeOff.y = Lerp(posAlpha, S.smoothEyeOff.y, rawOffY)
 		S.smoothEyeOff.z = Lerp(posAlpha, S.smoothEyeOff.z, rawOffZ)
 	end
 
@@ -1199,13 +1180,13 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 	local downT = smoothStep((p - C.DOWN_START_PITCH) / C.DOWN_SPAN_PITCH)
 	local upT = smoothStep((-p - C.UP_START_PITCH) / C.UP_SPAN_PITCH)
 	local crouchBonus = ply:Crouching() and (downT * C.DOWN_CROUCH_FWD) or 0
-	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or (C.NO_HEAD_HIDE_EXTRA_FWD * downT)
+	local noHeadHideBonus = (CFG.hide_head and S.headBone ~= nil) and 0 or C.NO_HEAD_HIDE_EXTRA_FWD
 	-- Match Source Hor+ vertical half-angle so the bottom frustum edge clears the collar at wide FOV
 	local tanV = math_tan(math_Clamp(effFov, 50, 130) * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
 	local fovPad = math_max(0, tanV - 0.70) * C.DOWN_FOV_PAD_SCALE * downT
 
-	-- Only shove camera forward past torso/collar when actually looking down toward body
-	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale) * downT
+	-- Always keep camera strictly forward of torso/neck so single-atlas hoods/gasmasks never clip the lens
+	local uprightBase = math_max(C.BASE_MIN_FWD * mdlScale, torsoRefFwd + C.TORSO_FWD_PAD_UPRIGHT * mdlScale)
 	local extraFwd = (downT * C.DOWN_EXTRA_FWD + upT * C.UP_EXTRA_FWD + crouchBonus + noHeadHideBonus + fovPad)
 		* mdlScale
 	local minFwd = uprightBase + extraFwd
@@ -1245,8 +1226,8 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 		camZ = SCRATCH.eyePos.z + SCRATCH.shakePos.z + oz + dynZ
 	end
 
-	-- Relax body-clearance floor during custom ADS offset or when looking forward
-	local floorWeight = (1 - adsLerp) * downT
+	-- Relax body-clearance floor only during custom ADS offset mode
+	local floorWeight = 1 - adsLerp
 	if floorWeight > 0.001 then
 		local effMinFwd = minFwd * floorWeight
 		local curFwd = (camX - baseEyePos.x) * yawFwd.x + (camY - baseEyePos.y) * yawFwd.y
@@ -1687,12 +1668,8 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local blend = smoothStep(S.camWeight)
 	local adsT = adsWantsVM and smoothStep(S.adsBlend) or 0
 	local optW = blend * (1 - adsT)
-	local bodyViewW = math_max(
-		smoothStep((baseEyeAng.p - C.DOWN_START_PITCH) / C.DOWN_SPAN_PITCH),
-		smoothStep((-baseEyeAng.p - C.UP_START_PITCH) / C.UP_SPAN_PITCH) * 0.25
-	) * (1 - adsT)
 
-	computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt, bodyViewW)
+	computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 
 	local noclip = ply:GetMoveType() == MOVETYPE_NOCLIP
 	local intensity = CFG.intensity
