@@ -107,6 +107,14 @@ local C = {
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
 
+	WM_EYE_CLEARANCE_Z = 3.5,
+	WM_HAND_CLEARANCE_Z = 7.0,
+	WM_CLEARANCE_HORIZ_MAX_SQR = 100,
+	WM_SANITY_DIST_SQR = 400,
+	MAX_WM_Z_LIFT = 5.0,
+	WM_Z_SMOOTH_RATE = 16,
+	WM_ZNEAR_PAD = 0.35,
+
 	REALISM_FADE_START_DEG = 28,
 	REALISM_FADE_SPAN_DEG = 22,
 	REALISM_PITCH_FADE_START = 45,
@@ -295,6 +303,19 @@ local EYE_ATT_CANDIDATES = {
 	"head",
 }
 
+local R_HAND_BONE_CANDIDATES = {
+	"ValveBiped.Bip01_R_Hand",
+	"bip_hand_R",
+	"Bip01_R_Hand",
+}
+
+local WM_CLEAR_BONE_CANDIDATES = {
+	"tag_sight_on",
+	"tag_scope",
+	"tag_reflex",
+	"tag_stock_show",
+}
+
 local S = {
 	camWeight = 0,
 	lastCalcFrame = -10,
@@ -326,12 +347,16 @@ local S = {
 	headBone = nil,
 	neckBone = nil,
 	spineBone = nil,
+	rHandBone = nil,
 	headSubtree = {},
 	headHideMats = {},
 	hasFaceMaterial = false,
 	matOverrideActive = false,
 	eyeAttID = nil,
 	mdlScale = 1.0,
+	smoothWepZ = 0,
+	wmLastModel = "",
+	wmClearBones = {},
 
 	isHeadHiddenThisPass = false,
 	hiddenHeadPly = nil,
@@ -692,6 +717,7 @@ local function resetDynamicState(angles, health)
 	S.lastViewOffZ = nil
 	S.lastCrouching = false
 	S.smoothEyeOff:Zero()
+	S.smoothWepZ = 0
 	S.smoothHeadP = 0
 	S.smoothHeadY = 0
 	S.smoothHeadR = 0
@@ -853,6 +879,7 @@ local function updateModelCache(ply, now)
 			S.headBone = nil
 			S.neckBone = nil
 			S.spineBone = nil
+			S.rHandBone = nil
 			S.headSubtree = {}
 			S.headHideMats = {}
 			S.hasFaceMaterial = false
@@ -862,7 +889,7 @@ local function updateModelCache(ply, now)
 	end
 
 	if mdl == S.lastModel and boneCount == S.lastBoneCount then
-		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone or not S.eyeAttID
+		local needBoneRetry = not S.headBone or not S.neckBone or not S.spineBone or not S.rHandBone or not S.eyeAttID
 		if needBoneRetry and S.boneRetryCount < C.MAX_BONE_RETRIES and now >= S.nextAttRetry then
 			S.boneRetryCount = S.boneRetryCount + 1
 			if not S.headBone and not S.isHeadHiddenThisPass then
@@ -880,6 +907,9 @@ local function updateModelCache(ply, now)
 			end
 			if not S.spineBone then
 				S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
+			end
+			if not S.rHandBone then
+				S.rHandBone = findBoneFromCandidates(ply, boneCount, R_HAND_BONE_CANDIDATES)
 			end
 			if not S.eyeAttID then
 				S.eyeAttID = findEyeAttachment(ply)
@@ -899,6 +929,7 @@ local function updateModelCache(ply, now)
 	S.headBone = findHeadBone(ply, boneCount)
 	S.neckBone = findBoneFromCandidates(ply, boneCount, NECK_BONE_CANDIDATES)
 	S.spineBone = findBoneFromCandidates(ply, boneCount, SPINE_BONE_CANDIDATES)
+	S.rHandBone = findBoneFromCandidates(ply, boneCount, R_HAND_BONE_CANDIDATES)
 	S.headSubtree = {}
 	S.headHideMats, S.hasFaceMaterial = buildHeadHideMaterials(ply)
 	S.eyeAttID = findEyeAttachment(ply)
@@ -1058,6 +1089,145 @@ local function getSafeBonePos(ply, boneId, baseEyePos)
 	return pos
 end
 
+local function refreshWeaponClearBones(activeWep)
+	if not IsValid(activeWep) or not activeWep.ARC9 or not isfunction(activeWep.GetWM) then
+		return nil
+	end
+	local wm = activeWep:GetWM()
+	if not IsValid(wm) then return nil end
+	local mdl = wm:GetModel() or ""
+	if mdl ~= S.wmLastModel then
+		S.wmLastModel = mdl
+		local list = S.wmClearBones
+		for i = 1, #list do
+			list[i] = nil
+		end
+		if mdl ~= "" then
+			local count = 0
+			local bcount = wm:GetBoneCount()
+			for i = 1, #WM_CLEAR_BONE_CANDIDATES do
+				local id = wm:LookupBone(WM_CLEAR_BONE_CANDIDATES[i])
+				if id and id >= 0 and id < bcount then
+					count = count + 1
+					list[count] = id
+				end
+			end
+		end
+	end
+	return wm
+end
+
+local function getHorPlusTangents(fov)
+	local sh = ScrH()
+	local aspect = sh > 0 and (ScrW() / sh) or 1.7778
+	-- Source Engine CViewSetup.fov is 4:3-normalized Hor+ FOV
+	local tanV = math_tan(fov * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
+	local tanH = tanV * math_max(aspect, 0.5)
+	return tanV, tanH, math_sqrt(1 + tanH * tanH + tanV * tanV)
+end
+
+local function getValidBonePos(ent, boneId, bcount)
+	if not boneId or boneId < 0 or boneId >= bcount then return nil end
+	local mat = ent:GetBoneMatrix(boneId)
+	if not mat then return nil end
+	local pos = mat:GetTranslation()
+	if not isFiniteVector(pos) or pos:IsZero() then return nil end
+	return pos
+end
+
+local function computeWeaponClearanceLift(ply, activeWep, camX, camY, camZ, mdlScale)
+	local horizMaxSqr = C.WM_CLEARANCE_HORIZ_MAX_SQR * mdlScale * mdlScale
+	local sanitySqr = C.WM_SANITY_DIST_SQR * mdlScale * mdlScale
+	local minLift = 0
+	local wm = refreshWeaponClearBones(activeWep)
+	if wm then
+		local list = S.wmClearBones
+		local bcount = wm:GetBoneCount()
+		for i = 1, #list do
+			local pos = getValidBonePos(wm, list[i], bcount)
+			if pos then
+				local dx = pos.x - camX
+				local dy = pos.y - camY
+				local dz = pos.z - camZ
+				local hSqr = dx * dx + dy * dy
+				if hSqr <= horizMaxSqr and (hSqr + dz * dz) <= sanitySqr
+					and dz >= -12 * mdlScale and dz <= 4 * mdlScale then
+					local needed = dz + C.WM_EYE_CLEARANCE_Z * mdlScale
+					if needed > minLift then
+						minLift = needed
+					end
+				end
+			end
+		end
+	end
+
+	local hPos = getValidBonePos(ply, S.rHandBone, S.lastBoneCount)
+	if hPos then
+		local dx = hPos.x - camX
+		local dy = hPos.y - camY
+		local dz = hPos.z - camZ
+		local hSqr = dx * dx + dy * dy
+		if hSqr <= horizMaxSqr and (hSqr + dz * dz) <= sanitySqr
+			and dz >= -14 * mdlScale and dz <= 2 * mdlScale then
+			local needed = dz + C.WM_HAND_CLEARANCE_Z * mdlScale
+			if needed > minLift then
+				minLift = needed
+			end
+		end
+	end
+
+	return math_Clamp(minLift, 0, C.MAX_WM_Z_LIFT * mdlScale)
+end
+
+local function clampZNearToWeapon(ply, activeWep, origin, fov, targetZNear)
+	if targetZNear <= C.MIN_WALL_ZNEAR then return targetZNear end
+
+	local mdlScale = S.mdlScale
+	local minDistSqr = C.WM_SANITY_DIST_SQR * mdlScale * mdlScale
+	local found = false
+	local ox, oy, oz = origin.x, origin.y, origin.z
+
+	local wm = refreshWeaponClearBones(activeWep)
+	if wm then
+		local list = S.wmClearBones
+		local bcount = wm:GetBoneCount()
+		for i = 1, #list do
+			local pos = getValidBonePos(wm, list[i], bcount)
+			if pos then
+				local dx = pos.x - ox
+				local dy = pos.y - oy
+				local dz = pos.z - oz
+				local dSqr = dx * dx + dy * dy + dz * dz
+				if dSqr < minDistSqr then
+					minDistSqr = dSqr
+					found = true
+				end
+			end
+		end
+	end
+
+	local hPos = getValidBonePos(ply, S.rHandBone, S.lastBoneCount)
+	if hPos then
+		local dx = hPos.x - ox
+		local dy = hPos.y - oy
+		local dz = hPos.z - oz
+		local dSqr = dx * dx + dy * dy + dz * dz
+		if dSqr < minDistSqr then
+			minDistSqr = dSqr
+			found = true
+		end
+	end
+
+	if not found then return targetZNear end
+
+	local _, _, diagFactor = getHorPlusTangents(fov)
+	local allowed = (math_sqrt(minDistSqr) - C.WM_ZNEAR_PAD) / diagFactor
+	if allowed < targetZNear then
+		return math_Clamp(allowed, C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
+	end
+	return targetZNear
+end
+
 local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	local rawOffX, rawOffY, rawOffZ = 0, 0, 0
 	local headDeltaP, headDeltaY, headDeltaR = 0, 0, 0
@@ -1151,7 +1321,7 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 	SCRATCH.targetAng.r = baseEyeAng.r + S.smoothHeadR
 end
 
-local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ, adsLerp)
+local function applyBodyExclusion(ply, activeWep, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ, adsLerp, dt, stepSmooth)
 	SCRATCH.yawAng.p = 0
 	SCRATCH.yawAng.y = baseEyeAng.y
 	SCRATCH.yawAng.r = 0
@@ -1243,6 +1413,17 @@ local function applyBodyExclusion(ply, baseEyePos, baseEyeAng, effFov, ox, oy, o
 		end
 	end
 
+	-- Keep eye smoothly above ARC9 TPIK rear receiver/sights (e.g. reversed crouchdelta) while looking ahead
+	if stepSmooth and dt > 0 then
+		local wepLiftTarget = 0
+		if floorWeight > 0.001 and downT < 0.999 then
+			wepLiftTarget = computeWeaponClearanceLift(ply, activeWep, camX, camY, camZ, mdlScale)
+				* floorWeight * (1 - downT)
+		end
+		S.smoothWepZ = Lerp(damp(C.WM_Z_SMOOTH_RATE, dt), S.smoothWepZ, wepLiftTarget)
+	end
+	camZ = camZ + S.smoothWepZ
+
 	SCRATCH.camPos.x = camX
 	SCRATCH.camPos.y = camY
 	SCRATCH.camPos.z = camZ
@@ -1312,12 +1493,7 @@ local function clampCameraToWorld(ply, activeWep, baseEyePos, noclip, blend)
 end
 
 local function clampZNearToWorld(ply, activeWep, origin, angles, fov, targetZNear)
-	local sh = ScrH()
-	local aspect = sh > 0 and (ScrW() / sh) or 1.7778
-	-- Source Engine CViewSetup.fov is 4:3-normalized Hor+ FOV
-	local tanV = math_tan(fov * C.DEG2RAD_HALF) * C.HORPLUS_VERT_RATIO
-	local tanH = tanV * math_max(aspect, 0.5)
-	local diagFactor = math_sqrt(1 + tanH * tanH + tanV * tanV)
+	local tanV, tanH, diagFactor = getHorPlusTangents(fov)
 	local reach = targetZNear + C.WALL_ZNEAR_PAD
 	local guardR = reach * diagFactor
 
@@ -1714,8 +1890,8 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 
 	local effFovScale = Lerp(optW, 1.0, CFG.fov_scale)
 	applyBodyExclusion(
-		ply, baseEyePos, baseEyeAng, baseFov * effFovScale,
-		CFG.offset_x, CFG.offset_y, CFG.offset_z, dynZ, adsLerp
+		ply, activeWep, baseEyePos, baseEyeAng, baseFov * effFovScale,
+		CFG.offset_x, CFG.offset_y, CFG.offset_z, dynZ, adsLerp, dt, isNewSimFrame
 	)
 	local hitPos = clampCameraToWorld(ply, activeWep, baseEyePos, noclip, optW)
 
@@ -1762,6 +1938,9 @@ hook.Add("CalcView", "IC2_CalcView", function(ply, origin, angles, fov)
 	local targetZNear = math_Clamp(Lerp(optW, 3.0, CFG.znear), C.MIN_WALL_ZNEAR, C.MAX_ZNEAR)
 	if not noclip then
 		targetZNear = clampZNearToWorld(ply, activeWep, VIEW_DATA.origin, VIEW_DATA.angles, VIEW_DATA.fov, targetZNear)
+	end
+	if S.drawBody then
+		targetZNear = clampZNearToWeapon(ply, activeWep, VIEW_DATA.origin, VIEW_DATA.fov, targetZNear)
 	end
 	VIEW_DATA.znear = isFiniteNumber(targetZNear) and targetZNear or 2.0
 	VIEW_DATA.drawviewer = S.drawBody
