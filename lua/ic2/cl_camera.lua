@@ -107,8 +107,6 @@ local C = {
 	MAX_CAM_DIST = 30,
 	MIN_MODEL_SCALE = 0.5,
 	MAX_MODEL_SCALE = 2.0,
-	PUSH_YAW_FREEZE_START = 50,
-	PUSH_YAW_FREEZE_SPAN = 30,
 	BODY_REF_SMOOTH_RATE = 10,
 	CROUCH_SMOOTH_RATE = 14,
 	ARC9_CROUCH_LIFT_Z = 2.6,
@@ -604,6 +602,8 @@ local function restoreHeadPass(invalidateCache)
 	S.headBoneMutated = false
 
 	if didMutate and IsValid(ply) then
+		local wep = ply:GetActiveWeapon()
+		local isARC9 = IsValid(wep) and wep.ARC9 == true
 		local boneCount = ply:GetBoneCount()
 		local sameModel = ply:GetModel() == S.hiddenHeadModel
 		if hBone and hBone >= 0 and hBone < boneCount then
@@ -612,7 +612,7 @@ local function restoreHeadPass(invalidateCache)
 		if nBone and nBone >= 0 and nBone < boneCount then
 			ply:ManipulateBoneScale(nBone, sameModel and S.savedNeckScale or VEC_ONE)
 		end
-		if invalidateCache and sameModel then
+		if invalidateCache and sameModel and not isARC9 then
 			ply:InvalidateBoneCache()
 		end
 	end
@@ -701,7 +701,7 @@ local function ensureBoneCallback(ply)
 
 	S.boneCallbackEnt = ply
 	S.boneCallbackID = ply:AddCallback("BuildBonePositions", function(ent, numbones)
-		if not S.isHeadHiddenThisPass or not S.headBoneMutated or ent ~= S.hiddenHeadPly then return end
+		if not S.isHeadHiddenThisPass or ent ~= S.hiddenHeadPly then return end
 		if not numbones or numbones ~= S.lastBoneCount then return end
 		if ent:GetModel() ~= S.hiddenHeadModel then return end
 		collapseHeadSubtree(ent)
@@ -954,11 +954,7 @@ local function updateModelCache(ply, now)
 		buildHeadSubtree(ply, S.headBone)
 	end
 
-	if S.hasFaceMaterial then
-		detachBoneCallback()
-	else
-		ensureBoneCallback(ply)
-	end
+	ensureBoneCallback(ply)
 
 	return S.headBone
 end
@@ -1322,18 +1318,12 @@ local function computeHeadOffsets(ply, baseEyePos, baseEyeAng, dt)
 end
 
 local function applyBodyExclusion(ply, activeWep, baseEyePos, baseEyeAng, effFov, ox, oy, oz, dynZ, adsLerp, dt)
-	-- Freeze horizontal push yaw near vertical poles so 1mm mouse movement at pitch 85..89 never swings camera 25u
-	local absPitch = math_abs(baseEyeAng.p)
-	local yawTrack = 1 - smoothStep((absPitch - C.PUSH_YAW_FREEZE_START) / C.PUSH_YAW_FREEZE_SPAN)
-	if not S.hasPushYaw or yawTrack >= 0.999 then
-		S.pushYaw = baseEyeAng.y
-		S.hasPushYaw = true
-	elseif yawTrack > 0.001 then
-		S.pushYaw = S.pushYaw + math_AngleDifference(baseEyeAng.y, S.pushYaw) * yawTrack
-	end
+	-- Keep horizontal push direction aligned with aim (no drift into locker/head when turning at steep pitch)
+	S.pushYaw = baseEyeAng.y
+	S.hasPushYaw = true
 
 	SCRATCH.yawAng.p = 0
-	SCRATCH.yawAng.y = S.pushYaw
+	SCRATCH.yawAng.y = baseEyeAng.y
 	SCRATCH.yawAng.r = 0
 	local yawFwd = SCRATCH.yawAng:Forward()
 	local yawRgt = SCRATCH.yawAng:Right()
@@ -2011,27 +2001,29 @@ hook.Add("PrePlayerDraw", "IC2_HideHeadPre", function(ply, flags)
 		end
 	end
 
-	-- Pure material hide when face/head submaterial exists: zero bone-cache thrash against ARC9 TPIK
-	if S.hasFaceMaterial then
+	-- Always attach BuildBonePositions so head geometry attached to material [0] also collapses cleanly
+	ensureBoneCallback(ply)
+	local wep = ply:GetActiveWeapon()
+	local isARC9 = IsValid(wep) and wep.ARC9 == true
+
+	-- On ARC9 frames, let ARC9_TPIK trigger SetupBones() with BuildBonePositions (zero ManipulateBoneScale thrash)
+	if isARC9 then
+		if not S.hasFaceMaterial and S.neckBone and S.neckBone >= 0 and S.neckBone < S.lastBoneCount then
+			S.hiddenNeckBone = S.neckBone
+		end
 		return
 	end
 
-	-- Single-atlas fallback (e.g. gasmask.mdl): collapse Head1 + Neck1 inside BuildBonePositions only
-	ensureBoneCallback(ply)
+	-- Non-ARC9 path: scale head (and neck on single-atlas models) and invalidate bone cache once
 	S.savedHeadScale:Set(ply:GetManipulateBoneScale(S.headBone))
 	S.headBoneMutated = true
-	if S.neckBone and S.neckBone >= 0 and S.neckBone < S.lastBoneCount then
+	if not S.hasFaceMaterial and S.neckBone and S.neckBone >= 0 and S.neckBone < S.lastBoneCount then
 		S.savedNeckScale:Set(ply:GetManipulateBoneScale(S.neckBone))
 		S.hiddenNeckBone = S.neckBone
 		ply:ManipulateBoneScale(S.neckBone, VEC_HIDE)
 	end
 	ply:ManipulateBoneScale(S.headBone, VEC_HIDE)
-
-	-- Never call InvalidateBoneCache on ARC9 frames (ARC9_TPIK owns the skeleton rebuild)
-	local wep = ply:GetActiveWeapon()
-	if not (IsValid(wep) and wep.ARC9) then
-		ply:InvalidateBoneCache()
-	end
+	ply:InvalidateBoneCache()
 end)
 
 hook.Remove("ARC9_TPIK_PostSolve", "IC2_HideHeadAfterTPIK")
