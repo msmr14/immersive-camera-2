@@ -5,7 +5,6 @@ local isPlayerInExternalVehicle = I.IsPlayerInExternalVehicle
 
 local IsValid = IsValid
 local Vector = Vector
-local Angle = Angle
 local LocalToWorld = LocalToWorld
 local isvector = isvector
 local isangle = isangle
@@ -35,17 +34,18 @@ local NON_ADS_HOLDTYPES = {
 	["physgun"] = true,
 }
 
--- Holdtype muzzle fallback offsets adapted from Dobrograd weapon_bteam_base
+-- Holdtype barrel-tip position fallbacks when a weapon exposes no muzzle attachment on the server.
+-- Direction always uses aimVec on this fallback (Dobrograd's tilted hand angles assume bteam rigs).
 local HOLDTYPE_MUZZLE_OFFSETS = {
-	_default = {Vector(10, 0.65, 3.5), Angle(-2, 5, 0)},
-	revolver = {Vector(8, 0.65, 4), Angle(-2, 5, 0)},
-	pistol = {Vector(10, 0.25, 3.5), Angle(-2, 5, 0)},
-	ar2 = {Vector(25, -1, 7.5), Angle(-9, 0, 0)},
-	smg = {Vector(12, -1, 7.5), Angle(-9, 0, 0)},
-	shotgun = {Vector(24, -1, 7.0), Angle(-8, 0, 0)},
-	crossbow = {Vector(22, -0.5, 6.5), Angle(-6, 0, 0)},
-	duel = {Vector(9, 1, 3.5), Angle(0, 11, 0)},
-	rpg = {Vector(22, 0, 7.0), Angle(-5, 0, 0)},
+	_default = Vector(10, 0.65, 3.5),
+	revolver = Vector(8, 0.65, 4),
+	pistol = Vector(10, 0.25, 3.5),
+	ar2 = Vector(25, -1, 5.5),
+	smg = Vector(12, -1, 5.5),
+	shotgun = Vector(24, -1, 5.0),
+	crossbow = Vector(22, -0.5, 4.5),
+	duel = Vector(9, 1, 3.5),
+	rpg = Vector(22, 0, 5.0),
 }
 
 local STD_MUZZLE_ATTS = {"muzzle", "muzzle_flash", "muzzle_1", "muzzle1", "1"}
@@ -323,11 +323,10 @@ function I.ResolveMuzzleShot(ply, wep, preferClientVisual)
 				local ht = isfunction(wep.GetHoldType) and wep:GetHoldType() or wep.HoldType
 				local lht = isstring(ht) and string_lower(ht) or ""
 				local off = HOLDTYPE_MUZZLE_OFFSETS[lht] or HOLDTYPE_MUZZLE_OFFSETS._default
-				local wPos, wAng = LocalToWorld(off[1], off[2], att.Pos, att.Ang)
-				if isFiniteVector(wPos) and isFiniteAngle(wAng)
-					and wPos:DistToSqr(eyePos) <= MAX_MUZZLE_DIST_SQR then
+				local wPos = LocalToWorld(off, angle_zero, att.Pos, att.Ang)
+				if isFiniteVector(wPos) and wPos:DistToSqr(eyePos) <= MAX_MUZZLE_DIST_SQR then
 					pos = wPos
-					dir = wAng:Forward()
+					dir = aimVec
 				end
 			end
 		end
